@@ -1,6 +1,6 @@
 // Reuse one existing n8n Telegram credential. Secret values never reach console output.
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { docker, exec, containerScript } from './docker.mjs';
 const env = { ...process.env };
 const set = (key, value) => {
@@ -43,7 +43,8 @@ try {
   // Password generated above is hex. Escape supplied values for SQL literals.
   const literal = value => "'" + value.replaceAll("'", "''") + "'";
   const password = literal(env.DD_DB_PASSWORD);
-  const migration = readdirSync('database/migrations').filter(f => /^\d+_[a-z_]+\.sql$/.test(f)).sort().map(f => readFileSync(`database/migrations/${f}`, 'utf8')).join('\n');
+  // Foundation bootstrap must not apply pending feature migrations without review.
+  const migration = ['001_foundation.sql','002_response_receipts.sql'].map(f => readFileSync(`database/migrations/${f}`, 'utf8')).join('\n');
   const sql = `BEGIN; SELECT pg_advisory_xact_lock(817346002);
 DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='dd_app') THEN CREATE ROLE dd_app LOGIN PASSWORD ${password}; END IF; END $$;
 CREATE SCHEMA IF NOT EXISTS daily_discipline AUTHORIZATION dd_app;

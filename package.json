@@ -4,6 +4,7 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "test:integration": "node --env-file=.env --test tests/integration/*.test.mjs",
+    "test:prayers:integration": "node scripts/test-prayer-database.mjs",
     "start": "node src/server.mjs",
     "telegram:setup": "node --env-file=.env scripts/setup-telegram.mjs",
     "workflows:generate": "node --env-file=.env scripts/generate-workflows.mjs",

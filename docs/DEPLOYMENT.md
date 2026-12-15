@@ -2,6 +2,8 @@
 
 ## Existing environment
 
+Phase 5.1 is source/test-only. Do not apply `003_prayer_foundation.sql` to the running database before approval. Bootstrap is intentionally pinned to migrations 001/002. The isolated prayer test command is `npm.cmd run test:prayers:integration`; it creates and cleans up its own internal network and temporary PostgreSQL database. See [DATABASE.md](DATABASE.md) for the schema and future approved migration procedure.
+
 Run commands from `<project-directory>` using Node 24.15.0 and Docker Compose. Keep PostgreSQL 16 and existing named volumes. n8n is private at `http://localhost:5678`. The canonical `WEBHOOK_URL` is now explicitly set alongside the original setting. No Tailscale routes need modification: port 443 continues proxying to 3847; port 8443 proxies only `/webhook` and `/webhook-test` to n8n. The app has no host port.
 
 Before setup, set `WEBHOOK_URL` in ignored `.env` to your public HTTPS Funnel origin, for example `https://your-funnel-host.example:8443/`. Its actual hostname, Telegram allowlist, bot username and n8n credential ID are local configuration. Generation produces neutral versioned templates; deployment binds local values in memory. Source-only publication cleanup does not redeploy or restart running services.

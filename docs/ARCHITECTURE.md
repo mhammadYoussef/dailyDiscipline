@@ -22,7 +22,7 @@ The app image reuses the already cached, pinned n8n 3.5.8 base image's Node runt
 
 Application tables are in `daily_discipline`, owned by login role `dd_app`. This role does not receive access to n8n's public-schema tables. A versioned migration creates users, settings, message tracking, update inbox and migration history. Foreign keys, check constraints, unique keys and indexes enforce integrity. Setup runs under a transaction and advisory migration lock. App SQL uses bound parameters. Administrative bootstrap escapes its generated role password literal; no Telegram input is interpolated into SQL.
 
-UTC `timestamptz` stores timestamps. Locale preferences survive clearing. Beirut calendar dates use `Intl.DateTimeFormat` with the IANA `Asia/Beirut` zone, including daylight saving rules from the runtime's timezone database. Future prayer/habit records will use explicit local dates and separate migrations.
+UTC `timestamptz` stores timestamps. Locale preferences survive clearing. Beirut calendar dates use `Intl.DateTimeFormat` with the IANA `Asia/Beirut` zone, including daylight saving rules from the runtime's timezone database. Phase 5.1 adds a pending prayer migration with explicit local dates and separate actual/reporting instants; habit storage remains deferred.
 
 ## Clear conversation
 
@@ -41,3 +41,11 @@ Future notifications must also use the shared send-and-track path. Messages from
 - WF-06: sanitized execution-error event forwarded to app logs. Referenced by WF-01, without a recursive error handler.
 
 Settings supports language selection; all other feature screens disclose their implementation status. Multi-step habit conversation state and application tracking tables will be added in later reviewed phases.
+
+## Phase 5.1 — database-only prayer foundation
+
+The new `PrayerRepository` is an unconnected library: the server, Telegram routing and workflow JSON do not import it. It supports prayer settings, context-keyed schedule caching, completion, correction, undo/restoration and historical retrieval. All four new tables have forced user-scoped RLS. Complete/correct/undo operations and their append-only audit events share one transaction; active duplicates are no-ops and revision checks protect corrections from stale callers.
+
+Actual completion time can be unknown, while reporting time is always server-owned. Explicit prayer dates support after-midnight reporting without reassigning the prayer day. Unrecorded prayers remain unrecorded; no missed/on-time/late inference, reminders or analytics are present.
+
+Migration 003 is tested only in disposable PostgreSQL 16. Foundation bootstrap is pinned to 001/002 so it cannot apply pending feature migrations automatically. Production approval and deliberate migration/deployment are still required. See [database model and repository contract](DATABASE.md).
