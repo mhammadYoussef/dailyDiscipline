@@ -8,6 +8,12 @@ import { localDate } from '../../src/utils/time.mjs';
 import {AladhanClient,PrayerProviderError} from '../../src/prayers/aladhan.mjs';
 import {PrayerScheduleService} from '../../src/prayers/schedule-service.mjs';
 import {providerFetcher,fixtureContext,fixtureDate} from '../fixtures/aladhan.mjs';
+import { PrayerInterfaceRepository } from '../../src/prayers/interface-repository.mjs';
+import { interfaceHarness } from '../fixtures/prayer-interface.mjs';
+import { Store } from '../../src/database.mjs';
+import { PRAYERS } from '../../src/prayers/validation.mjs';
+import { TelegramError } from '../../src/telegram/api.mjs';
+import { spawn } from 'node:child_process';
 if(process.env.DD_ISOLATED_PRAYER_TEST!=='1'||process.env.DD_DB_HOST!=='prayer-test-db'||!/^dd_prayer_test_[a-f0-9]{12}$/.test(process.env.POSTGRES_DB??'')) throw new Error('Refusing to run migrations outside disposable prayer test database');
 const admin=new pg.Pool({host:process.env.DD_DB_HOST,user:'dd_test_admin',database:process.env.POSTGRES_DB,password:'isolated-test-fixture'});
 const pool=createPool();
@@ -27,7 +33,7 @@ before(async()=>{
   assert.equal((await c.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n,2);
   for(let pass=0;pass<2;pass++){
    await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(817346002)');
-   for(const file of ['001_foundation.sql','002_response_receipts.sql','003_prayer_foundation.sql','004_prayer_schedule_api.sql']){
+   for(const file of ['001_foundation.sql','002_response_receipts.sql','003_prayer_foundation.sql','004_prayer_schedule_api.sql','005_prayer_interface.sql']){
     if(file==='004_prayer_schedule_api.sql'&&pass===0){
      await c.query('INSERT INTO users(telegram_id) VALUES(29)');await c.query("SELECT set_config('daily_discipline.user_id','29',true)");
      await c.query("INSERT INTO prayer_settings(user_id,latitude,longitude,timezone,calculation_method) VALUES(29,1,1,'UTC',3)");
@@ -35,21 +41,36 @@ before(async()=>{
      await c.query('SAVEPOINT api_migration_rollback');await c.query(readFileSync(`database/migrations/${file}`,'utf8'));await assert.rejects(c.query('SELECT 1/0'));await c.query('ROLLBACK TO SAVEPOINT api_migration_rollback');
      assert.equal((await c.query("SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='daily_discipline.prayer_schedules'::regclass AND attname='sunrise_at' AND NOT attisdropped) AS present")).rows[0].present,false);
     }
+    if(file==='005_prayer_interface.sql'&&pass===0){
+     await c.query('SAVEPOINT interface_migration_rollback');await c.query(readFileSync(`database/migrations/${file}`,'utf8'));await assert.rejects(c.query('SELECT 1/0'));await c.query('ROLLBACK TO SAVEPOINT interface_migration_rollback');
+     assert.equal((await c.query("SELECT to_regclass('daily_discipline.prayer_interface_states') AS name")).rows[0].name,null);
+    }
     await c.query(readFileSync(`database/migrations/${file}`,'utf8'));
    }
    await c.query('COMMIT');
   }
  }
  finally{c.release();}
- await admin.query('INSERT INTO daily_discipline.users(telegram_id) SELECT generate_series(1,30) ON CONFLICT DO NOTHING');
+ await admin.query('INSERT INTO daily_discipline.users(telegram_id) SELECT generate_series(1,60) ON CONFLICT DO NOTHING');
  await admin.query("INSERT INTO daily_discipline.user_settings(user_id,language) VALUES(30,'ar'); INSERT INTO daily_discipline.telegram_messages(chat_id,message_id,direction,sent_at) VALUES(30,1,'outgoing',now()); INSERT INTO daily_discipline.processed_telegram_updates(update_id,chat_id,payload,status) VALUES(30,30,'{}','done')");
 });
 after(async()=>{await pool.end();await admin.end();});
 test('migrations are idempotent, owned by the non-superuser, and force RLS',async()=>{
- assert.equal((await pool.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n,4);
+ assert.equal((await pool.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n,5);
  const role=(await pool.query('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user')).rows[0];assert.equal(role.rolsuper,false);assert.equal(role.rolbypassrls,false);
  const tables=(await pool.query("SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid IN ('daily_discipline.prayer_settings'::regclass,'daily_discipline.prayer_schedules'::regclass,'daily_discipline.prayer_logs'::regclass,'daily_discipline.prayer_log_events'::regclass)")).rows;
  assert.equal(tables.length,4);assert(tables.every(t=>t.relrowsecurity&&t.relforcerowsecurity));
+});
+test('current application source starts against migrated isolated schema and enforces HTTP authorization',async()=>{
+ const key='isolated-http-fixture-key-for-tests';
+ const child=spawn(process.execPath,['src/server.mjs'],{env:{...process.env,TELEGRAM_ALLOWED_USER_IDS:'59',TELEGRAM_BOT_TOKEN:'fixture-unused',DD_INTERNAL_API_KEY:key},stdio:['ignore','pipe','pipe']});
+ let output='';child.stdout.on('data',data=>{output+=data});child.stderr.resume();
+ const exited=new Promise(resolve=>child.once('exit',resolve));
+ try{
+  await new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{clearInterval(poll);reject(new Error('Isolated source startup failed'));},8000);const poll=setInterval(()=>{if(output.includes('"code":"ready"')){clearTimeout(timeout);clearInterval(poll);resolve();}},20);});
+  const base='http://127.0.0.1:3000';assert.equal((await fetch(`${base}/health`)).status,200);assert.equal((await fetch(`${base}/updates`,{method:'POST',body:'{}'})).status,401);assert.equal((await fetch(`${base}/updates`,{method:'POST',headers:{'x-dd-key':key},body:'not-json'})).status,400);
+  const response=await fetch(`${base}/updates`,{method:'POST',headers:{'x-dd-key':key},body:'{}'});assert.deepEqual(await response.json(),{accepted:false});
+ }finally{child.kill('SIGTERM');await exited;}
 });
 test('settings defaults and partial concurrent configuration retain both updates',async()=>{
  const r=repo(1);assert.equal((await r.getSettings()).timezone,'Asia/Beirut');assert.equal((await r.getSettings()).calculationMethod,null);
@@ -191,4 +212,84 @@ test('reapplying API migration preserves settings revisions, cache and completio
  const snapshot=async()=>({settings:(await admin.query('SELECT user_id::text,settings_revision FROM daily_discipline.prayer_settings ORDER BY user_id')).rows,schedules:(await admin.query('SELECT id,settings_revision,sunrise_at FROM daily_discipline.prayer_schedules ORDER BY id')).rows,events:(await admin.query('SELECT count(*)::int AS n FROM daily_discipline.prayer_log_events')).rows[0].n});
  const before=await snapshot();const c=await pool.connect();try{await c.query('BEGIN');await c.query(readFileSync('database/migrations/004_prayer_schedule_api.sql','utf8'));await c.query('COMMIT');}finally{c.release();}
  assert.deepEqual(await snapshot(),before);
+});
+
+const uiRepo=id=>new PrayerInterfaceRepository(pool,String(id));
+const uiFixture=(id,options={})=>interfaceHarness({repo:uiRepo(id),store:new Store(pool),...options});
+test('Telegram configuration persists drafts across instances and requires explicit Asr confirmation',async()=>{
+ const f=uiFixture(31);await f.dispatch('dd:menu:prayer',{callback:true});await f.dispatch('Test location');
+ const restart=uiFixture(31);assert.equal((await uiRepo(31).getInterface()).state.step,1);
+ await restart.dispatch('50, 1');await restart.dispatch('Asia/Beirut');await restart.press('method','3');
+ assert.equal((await uiRepo(31).getSettings()).latitude,null);assert.equal((await uiRepo(31).getInterface()).confirmedRevision,null);
+ await restart.press('asr','hanafi');await restart.press('save');
+ assert.equal((await uiRepo(31).getSettings()).asrMethod,'hanafi');assert.equal((await uiRepo(31).getInterface()).confirmedRevision,1);assert.match(restart.last.text,/05:00/);assert.match(restart.last.text,/Sunrise \(information only\)/);
+});
+test('Telegram records all five prayers once, stores unknown actual times and renders 100 percent',async()=>{
+ const f=uiFixture(32);await f.configure();
+ for(const name of PRAYERS){await f.press('pick',name);const data=f.last.reply_markup.inline_keyboard[0][0].callback_data;await f.press('complete');await f.dispatch(data,{callback:true});}
+ assert.match(f.last.text,/5\/5 · 100%/);const rows=await uiRepo(32).getHistory({from:fixtureDate,to:fixtureDate});assert.equal(rows.length,5);assert(rows.every(r=>r.completedAt===null&&r.reportedAt&&r.revision===1));
+ for(const prayer of PRAYERS)assert.equal((await uiRepo(32).getEvents({date:fixtureDate,prayer})).length,1);
+ const reboot=uiFixture(32);await reboot.dispatch('dd:menu:prayer',{callback:true});assert.match(reboot.last.text,/5\/5 · 100%/);
+});
+test('Telegram correction, unknown reset, undo and restoration preserve reporting time and revision history',async()=>{
+ const f=uiFixture(33);await f.configure();await f.press('pick','fajr');await f.press('complete');const r=uiRepo(33),initial=(await r.getDaily(fixtureDate)).prayers[0].record;
+ await f.press('pick','fajr');await f.press('correct');await f.dispatch('2026-01-01T05:10:00+02:00');let record=(await r.getDaily(fixtureDate)).prayers[0].record;assert.equal(record.completedAt,'2026-01-01T03:10:00.000Z');assert.equal(record.reportedAt,initial.reportedAt);assert.equal(record.revision,2);
+ await f.press('pick','fajr');await f.press('correct');await f.dispatch('unknown');assert.equal((await r.getDaily(fixtureDate)).prayers[0].record.completedAt,null);
+ await f.press('pick','fajr');const staleUndo=f.last.reply_markup.inline_keyboard[0][0].callback_data;await f.press('undo');assert.match(f.last.text,/0\/5 · 0%/);
+ await f.press('pick','fajr');await f.press('restore');await f.dispatch(staleUndo,{callback:true});assert.equal((await r.getDaily(fixtureDate)).prayers[0].state,'completed');assert.deepEqual((await r.getEvents({date:fixtureDate,prayer:'fajr'})).map(e=>e.action),['restore','undo','correct','correct','complete']);
+});
+test('two concurrent interface mutations claim the token once and preserve one audit event',async()=>{
+ const f=uiFixture(34);await f.configure();await f.press('pick','fajr');const s=(await uiRepo(34).getInterface()).state;
+ const results=await Promise.allSettled([1,2].map(()=>uiRepo(34).mutateInterface({token:s.token,operation:'complete',at:new Date('2026-01-01T12:00:00Z')})));
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(results.filter(r=>r.status==='rejected'&&r.reason instanceof PrayerConflictError).length,1);assert.equal((await uiRepo(34).getEvents({date:fixtureDate,prayer:'fajr'})).length,1);
+});
+test('stale record revisions and changed prayer settings cannot be overwritten by old Telegram buttons',async()=>{
+ const f=uiFixture(35);await f.configure();await f.press('pick','fajr');await f.press('complete');await f.press('pick','fajr');const old=f.last.reply_markup.inline_keyboard[0][0].callback_data;
+ await repo(35).correct({date:fixtureDate,prayer:'fajr',completedAt:'2026-01-01T04:00:00Z',expectedRevision:1});await f.dispatch(old,{callback:true});assert.equal((await repo(35).getDaily(fixtureDate)).prayers[0].record.revision,2);
+ await f.press('pick','fajr');const oldSettings=f.last.reply_markup.inline_keyboard[0][0].callback_data;await repo(35).configure({timezone:'UTC'});await f.dispatch(oldSettings,{callback:true});assert.equal((await repo(35).getDaily(fixtureDate)).prayers[0].state,'completed');assert.equal((await uiRepo(35).getInterface()).state.kind,'wizard');
+});
+test('Beirut midnight and DST boundaries reject yesterday buttons and do not move the selected prayer date',async()=>{
+ for(const [id,before,after] of [[36,'2026-01-01T21:59:59Z','2026-01-01T22:00:00Z'],[37,'2026-03-28T21:59:59Z','2026-03-28T22:00:00Z']]){
+  let instant=new Date(before);const f=uiFixture(id,{now:()=>new Date(instant)});await f.configure();await f.press('pick','fajr');const old=f.last.reply_markup.inline_keyboard[0][0].callback_data,day=localDate(instant,'Asia/Beirut');instant=new Date(after);await f.dispatch(old,{callback:true});assert.equal((await repo(id).getDaily(day)).prayers[0].state,'unrecorded');assert(f.last.text.includes(localDate(instant,'Asia/Beirut')));
+ }
+});
+test('prayer records remain available offline; exact stale cache is labeled and missing-day times stay unavailable',async()=>{
+ let instant=new Date('2026-01-01T12:00:00Z');const mock=providerFetcher(),client=new AladhanClient({fetcher:mock.fetcher});
+ const f=uiFixture(38,{provider:client,now:()=>new Date(instant),serviceFactory:r=>new PrayerScheduleService(r,{provider:client,now:()=>new Date(instant),cacheTtlMs:1})});await f.configure();instant=new Date(+instant+10);client.getSchedule=async()=>{throw new PrayerProviderError('tls','network_error')};await f.press('today');assert.match(f.last.text,/Stale cached schedule/);
+ await f.press('pick','fajr');await f.press('complete');assert.match(f.last.text,/1\/5 · 20%/);
+ instant=new Date('2026-01-02T12:00:00Z');await f.dispatch('dd:menu:prayer',{callback:true});assert.match(f.last.text,/times are unavailable/);await f.press('pick','dhuhr');await f.press('complete');assert.equal((await repo(38).getDaily('2026-01-02')).prayers[1].state,'completed');
+});
+test('clear and /clear preserve real prayer settings, schedules, records and append-only audit events',async()=>{
+ const f=uiFixture(39,{now:()=>new Date()});await f.configure();await f.press('pick','fajr');await f.press('complete');const r=uiRepo(39),cfg=await r.getSettings(),date=localDate(new Date(),cfg.timezone),before=await r.getHistory({from:date,to:date}),events=await r.getEvents({date,prayer:'fajr'});
+ for(const command of ['clear','/clear']){
+  await f.dispatch(command);assert.match(f.last.text,/Welcome/);assert.deepEqual(await r.getSettings(),cfg);assert.deepEqual(await r.getHistory({from:date,to:date}),before);assert.deepEqual(await r.getEvents({date,prayer:'fajr'}),events);assert.equal((await r.getInterface()).state,null);assert.equal((await scoped(39,c=>c.query('SELECT count(*)::int AS n FROM prayer_schedules'))).rows[0].n,1);
+ }
+ assert(f.calls.some(c=>c.method==='deleteMessages'));assert((await pool.query("SELECT count(*)::int AS n FROM telegram_messages WHERE chat_id=39 AND direction='outgoing' AND status='tracked'")).rows[0].n>=1);
+});
+test('interface state has forced RLS, rejects cross-user access and migration reapplication preserves drafts',async()=>{
+ const r=uiRepo(40);await r.setInterface({token:'abcdef123456',kind:'wizard',step:0,expiresAt:'2026-01-01T13:00:00Z'});const before=await r.getInterface();
+ assert.equal((await uiRepo(41).getInterface()).state,null);assert.equal((await pool.query('SELECT * FROM prayer_interface_states')).rowCount,0);
+ await assert.rejects(scoped(41,c=>c.query("INSERT INTO prayer_interface_states(user_id,state) VALUES(40,'{}')")),e=>e.code==='42501');
+ const c=await pool.connect();try{await c.query('BEGIN');await c.query(readFileSync('database/migrations/005_prayer_interface.sql','utf8'));await c.query('COMMIT');}finally{c.release();}assert.deepEqual(await r.getInterface(),before);
+ const flags=(await pool.query("SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='daily_discipline.prayer_interface_states'::regclass")).rows[0];assert(flags.relrowsecurity&&flags.relforcerowsecurity);
+});
+test('stale configuration drafts cannot overwrite a newer configuration',async()=>{
+ const f=uiFixture(42);await f.dispatch('dd:menu:prayer',{callback:true});await f.dispatch('Test');await f.dispatch('50, 1');await f.dispatch('Asia/Beirut');await f.press('method','3');await f.press('asr','hanafi');
+ await repo(42).configure({...fixtureContext,locationName:'Newer configuration'});await f.press('save');assert.equal((await repo(42).getSettings()).locationName,'Newer configuration');assert.equal((await uiRepo(42).getInterface()).confirmedRevision,null);
+});
+test('future actual times fail atomically and the user can correct them without losing completion',async()=>{
+ const f=uiFixture(43);await f.configure();await f.press('pick','fajr');await f.press('complete');await f.press('pick','fajr');await f.press('correct');await f.dispatch('9999-01-01T05:00:00+02:00');assert.match(f.last.text,/Invalid input/);assert.equal((await repo(43).getDaily(fixtureDate)).prayers[0].record.revision,1);
+ await f.dispatch('2026-01-01T05:00:00+02:00');assert.equal((await repo(43).getDaily(fixtureDate)).prayers[0].record.completedAt,'2026-01-01T03:00:00.000Z');
+});
+test('Arabic preference persists and rejected edit fallback is tracked in PostgreSQL',async()=>{
+ const f=uiFixture(44);await f.store.language('44','ar'); // create the language row through normal ingestion first
+ await f.dispatch('/start');await f.store.language('44','ar');await f.configure();assert.match(f.last.text,/صلوات اليوم/);
+ f.api.failure=async method=>{if(method==='editMessageText')throw new TelegramError(400,'message to edit not found')};await f.press('today');
+ assert.equal(f.calls.at(-1).method,'sendMessage');assert((await pool.query("SELECT count(*)::int AS n FROM telegram_messages WHERE chat_id=44 AND direction='outgoing'")).rows[0].n>=2);
+ const reboot=uiFixture(44);await reboot.dispatch('dd:menu:prayer',{callback:true});assert.match(reboot.last.text,/صلوات اليوم/);
+});
+test('unauthorized prayer callbacks never enter the database, mutate records or receive acknowledgment',async()=>{
+ const f=uiFixture(45);await f.configure();await f.press('pick','fajr');const data=f.last.reply_markup.inline_keyboard[0][0].callback_data,n=f.calls.length;
+ await f.dispatch(null,{raw:{update_id:9999999,callback_query:{id:'unauthorized',data,from:{id:46},message:{message_id:123,date:1,chat:{id:45,type:'private'}}}}});
+ assert.equal(f.calls.length,n);assert.equal((await repo(45).getDaily(fixtureDate)).prayers[0].state,'unrecorded');assert.equal((await pool.query('SELECT count(*)::int AS n FROM processed_telegram_updates WHERE update_id=9999999')).rows[0].n,0);
 });

@@ -4,10 +4,15 @@ import { config } from './config/index.mjs';
 import { createPool, Store } from './database.mjs';
 import { TelegramAPI, TelegramError } from './telegram/api.mjs';
 import { Handler } from './telegram/handler.mjs';
+import { PrayerInterface } from './telegram/prayers.mjs';
 const cfg = config();
 const pool = createPool();
 const store = new Store(pool);
-const handler = new Handler(store, new TelegramAPI(cfg.token), cfg);
+// Refuse incompatible deployments before claiming updates. Never auto-migrate on startup.
+const required = ['003_prayer_foundation','004_prayer_schedule_api','005_prayer_interface'];
+const installed = await pool.query('SELECT version FROM schema_migrations WHERE version=ANY($1::text[])',[required]);
+if (installed.rowCount!==required.length) { await pool.end(); throw new Error('Prayer interface migrations require approved deployment'); }
+const handler = new Handler(store, new TelegramAPI(cfg.token), cfg, new PrayerInterface(pool));
 const log = (code, details = {}) => console.log(JSON.stringify({ time: new Date().toISOString(), code, ...details }));
 const worker = await pool.connect();
 worker.on('error', () => { log('worker_connection_lost'); process.exit(1); });

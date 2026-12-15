@@ -1,5 +1,9 @@
 # Foundation architecture
 
+## Current feature source: phases 5.3/5.4
+
+The private server now wires a retained bilingual prayer UI into the same Handler/worker. One provider instance and per-user retained schedule services reuse existing cache/coalescing/cooldown behavior. Forced-RLS migration 005 persists wizard drafts, explicit Asr confirmation, and token/date/configuration/record-revision context. A guarded interface repository applies callback mutations and consumes the token atomically. The app refuses to claim updates if migrations 003–005 are absent. No automatic migration, extra trigger, webhook change or production rollout occurred. See [PRAYER_TELEGRAM.md](PRAYER_TELEGRAM.md) and [PRAYER_DEPLOYMENT.md](PRAYER_DEPLOYMENT.md); earlier phase sections below describe milestone history.
+
 ## Repository assessment
 
 The initial Git branch had no commits. `.env.example`, `.gitignore`, an empty README and `docker-compose.yml` were untracked. The database/docs/workflows directories contained no implementation. Docker had n8n 3.5.8 and healthy PostgreSQL 16 Alpine. Two inactive n8n workflows existed only in the database: a Telegram connectivity test and a draft menu router. Their Telegram credential and existing single-user allowlist were reused. Existing workflows were backed up and retained.

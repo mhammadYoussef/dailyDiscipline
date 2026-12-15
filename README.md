@@ -1,13 +1,17 @@
 DailyDiscipline — Telegram Prayer & Habit Tracker
 ================================================
 
-Code-first foundation (phases 1–4). The interactive Telegram interface, English/Arabic settings, persistent message tracking, clear-conversation handler, update deduplication and n8n deployment tooling are implemented. Telegram prayer recording, habit CRUD, reminders and analytics are explicitly **not implemented**.
+Current source: phases **5.3/5.4** implement bilingual Telegram prayer configuration, today's schedule and completion/correction/undo/restoration. **Not deployed.** The running installation remains on the foundation image and migrations 001/002. Migrations 003/004/005 and the new app require explicit deployment approval; do not rebuild the app using the historical commands below.
 
-Phase 5.1 adds a **database-only prayer foundation**: settings, schedule-cache storage, completion/correction/undo repositories and isolated database tests. Phase 5.2 adds an AlAdhan client and cache-first schedule service as unconnected backend libraries. Migrations 003/004 are not applied to production; the running Telegram app has no prayer/API integration yet. See [database documentation](docs/DATABASE.md) and [AlAdhan architecture and testing](docs/ALADHAN.md).
+Start with the [prayer interface guide](docs/PRAYER_TELEGRAM.md) and [approval-gated migration/deployment runbook](docs/PRAYER_DEPLOYMENT.md). The earlier-phase paragraphs below describe milestone history; their statements that prayer recording is absent apply to the current running image. Habits, reminders and advanced analytics remain unimplemented.
+
+The foundation includes interactive menus, English/Arabic settings, persistent message tracking, clear-conversation handling, update deduplication and n8n deployment tooling. The reviewed feature source adds prayer configuration and recording. Habit CRUD, automatic reminders and advanced analytics remain unimplemented.
+
+Phase 5.1 adds settings, schedule storage, completion/correction/undo repositories and isolated tests. Phase 5.2 adds the AlAdhan client and persistent cache. Phases 5.3/5.4 connect them through a retained private prayer controller and add migration 005 for drafts and stale-callback protection. Migrations 003/004/005 are not applied to production; the running Telegram app has no prayer/API integration yet. See [database documentation](docs/DATABASE.md) and [AlAdhan architecture and testing](docs/ALADHAN.md).
 
 The existing n8n/PostgreSQL Compose services and volumes are reused. One private Node service runs tested application code; only n8n owns the Telegram webhook. No paid APIs are required.
 
-Quick start from PowerShell (use `npm.cmd` if execution policy blocks `npm.ps1`):
+Historical foundation installation commands (not a prayer deployment recipe; use the runbook above for current source):
 
 ```powershell
 npm.cmd ci
@@ -33,4 +37,4 @@ Deployment imports drafts, preserves other workflows and credentials, and refuse
 
 Send `/start` in your authorized private chat. All eight buttons respond; Settings changes language persistently. Send `clear` or `/clear` to delete tracked messages that Telegram permits deleting and open a fresh menu. Progress/settings are retained. Messages predating tracking or outside Telegram's deletion window cannot be removed by this feature.
 
-Run `npm.cmd run test:prayers:integration` for the disposable PostgreSQL 16 prayer/API suite. `npm.cmd run test:integration` includes it alongside the existing foundation integration tests. No production service restart is needed. Bootstrap deliberately remains limited to migrations 001/002; do not apply 003/004 to production before explicit approval.
+Run `npm.cmd run test:prayers:integration` for the disposable PostgreSQL 16 prayer/API/UI suite. `npm.cmd run test:integration` includes it alongside existing foundation integration tests. No production service restart is needed. Bootstrap deliberately remains limited to migrations 001/002; do not apply 003/004/005 to production before explicit approval.

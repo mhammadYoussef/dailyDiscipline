@@ -1,5 +1,11 @@
 # Prayer database foundation — Phase 5.1
 
+## Phase 5.3/5.4 addition (pending production approval)
+
+Migration `005_prayer_interface.sql` adds `prayer_interface_states`: `user_id` PK/FK, bounded nullable `state` JSONB, positive nullable `confirmed_revision`, and UTC `updated_at`. It uses forced RLS and the existing transaction-local principal. JSON stores a short-lived wizard or generation-token-bound view/detail context; saved settings, schedules and completion records remain in the relational tables. Confirmed revision requires an explicit UI Asr choice before schedules are shown, even though older backend settings have a Standard default.
+
+`PrayerInterfaceRepository` validates the persisted local date, timezone, settings revision and record revision inside each mutation transaction, consumes tokens atomically and leaves audit triggers authoritative. Clear invalidates only the optional UI JSON, retaining confirmation and all prayer records. All three pending migrations 003/004/005 must precede deploying the new app. Production remains at 001/002. See [the runbook](PRAYER_DEPLOYMENT.md) for backups, transactional migration, compatible code rollback and separately approved disaster recovery. Earlier-phase status below describes implementation history.
+
 Status: implemented and tested against a disposable PostgreSQL 16 database. Migration `003_prayer_foundation.sql` is **pending production approval**. Phase 5.2 adds a second pending migration, `004_prayer_schedule_api.sql`, and an unconnected API service. The running database remains at foundation migrations 001/002. No production prayer commands, API fetches, reminders, missed-prayer decisions or analytics are enabled.
 
 ## Model

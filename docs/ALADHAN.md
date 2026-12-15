@@ -1,6 +1,6 @@
 # Phase 5.2 — AlAdhan integration and schedule caching
 
-Status: implemented as an unconnected backend library, pending review. No Telegram prayer controls, reminders or analytics are enabled. Production remains on migrations 001/002; both 003 and 004 require separate production approval.
+Phase 5.2 is reviewed, committed and pushed as `9f6a3a1a5f49b6262271a6c7798b0ff2f22e0ea5`. Phases 5.3/5.4 now connect this library to the Telegram prayer controller in source; see [PRAYER_TELEGRAM.md](PRAYER_TELEGRAM.md). None of the prayer features are deployed. Production remains on migrations 001/002; 003/004/005 and the new app require separate approval. Reminders and advanced analytics remain unimplemented.
 
 ## Official contract and endpoints
 

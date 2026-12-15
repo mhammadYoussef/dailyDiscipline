@@ -13,6 +13,7 @@ export function normalize(update, allowedIds, botUsername = '') {
     if (typeof data === 'string' && Buffer.byteLength(data) <= 64) {
       if (/^dd:lang:(en|ar)$/.test(data)) { language = data.split(':')[2]; action = 'settings'; }
       else if (data.startsWith('dd:menu:') && ['home', ...features].includes(data.slice(8))) action = data.slice(8);
+      else if (/^dd:p:[a-f0-9]{12}:(?:settings|today|cancel|back|edit|save|retry|correct|complete|undo|restore|pick:(?:fajr|dhuhr|asr|maghrib|isha)|method:\d{1,5}|page:\d{1,3}|asr:(?:standard|hanafi))$/.test(data)) action = 'prayer_callback';
     }
   } else {
     const text = (typeof message.text === 'string' ? message.text : '').trim();
@@ -20,5 +21,8 @@ export function normalize(update, allowedIds, botUsername = '') {
     if (/^clear$/i.test(text)) action = 'clear';
     else if (command && (!command[2] || command[2].toLowerCase() === botUsername.toLowerCase())) action = { start: 'home', menu: 'home', cancel: 'home', help: 'help', clear: 'clear' }[command[1].toLowerCase()];
   }
-  return { updateId: String(update.update_id), chatId: id, userId: id, messageId: message.message_id, date: new Date(message.date * 1000), callbackId: callback?.id, direction: callback ? 'outgoing' : 'incoming', action, language };
+  return { updateId: String(update.update_id), chatId: id, userId: id, messageId: message.message_id, date: new Date(message.date * 1000), callbackId: callback?.id, direction: callback ? 'outgoing' : 'incoming', action, language,
+    ...(action==='prayer_callback'?{prayerCallback:callback.data}:{}),
+    ...(!callback&&typeof message.text==='string'&&message.text.length<=512?{text:message.text.trim()}:{}),
+    ...(!callback&&message.location&&Number.isFinite(message.location.latitude)&&Number.isFinite(message.location.longitude)?{location:{latitude:message.location.latitude,longitude:message.location.longitude}}:{}) };
 }

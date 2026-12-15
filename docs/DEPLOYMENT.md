@@ -1,5 +1,9 @@
 # Deployment and verification
 
+## Current prayer feature source — preparation only
+
+Phases 5.3/5.4 now wire the prayer UI in source and add migration 005. The new server refuses to process updates without 003/004/005. **Do not run the historical bootstrap/build/publication recipes below for this source version.** Follow [PRAYER_DEPLOYMENT.md](PRAYER_DEPLOYMENT.md) after explicit approval. No production migration, rebuild, restart or workflow publication was performed. `node scripts/prayer-deployment.mjs --check` is read-only; `--apply` takes a backup and mutates the schema, and must wait for approval. Manual prayer acceptance is pending deployment, separate from automated mocked-client tests.
+
 ## Existing environment
 
 Phases 5.1/5.2 are source/test-only. Do not apply `003_prayer_foundation.sql` or `004_prayer_schedule_api.sql` to the running database before explicit approval. Bootstrap is intentionally pinned to migrations 001/002. The isolated prayer/API test command is `npm.cmd run test:prayers:integration`; it creates and cleans up its own internal network and temporary PostgreSQL database. See [DATABASE.md](DATABASE.md) and [ALADHAN.md](ALADHAN.md) for schema, API and future approved deployment requirements. No API-service wiring or production rebuild is required to review Phase 5.2.
