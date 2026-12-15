@@ -1,5 +1,6 @@
 import { localDate } from '../utils/time.mjs';
 export const PRAYERS = Object.freeze(['fajr','dhuhr','asr','maghrib','isha']);
+export const SCHEDULE_FIELDS = Object.freeze(['fajr','sunrise','dhuhr','asr','maghrib','isha']);
 export const DEFAULT_SETTINGS = Object.freeze({ latitude: null, longitude: null, locationName: null, timezone: 'Asia/Beirut', calculationMethod: null, asrMethod: 'standard' });
 export class PrayerValidationError extends Error { constructor(message) { super(message); this.name = 'PrayerValidationError'; } }
 const invalid = message => { throw new PrayerValidationError(message); };
@@ -66,11 +67,17 @@ export function context(value) {
   return result;
 }
 export function schedule(value) {
-  keys(value, ['date','context','source','times','fetchedAt','expiresAt','rawResponse']);
+  keys(value, ['date','context','source','times','fetchedAt','expiresAt','rawResponse','settingsRevision']);
   const result = { date: dateOnly(value.date), context: context(value.context), source: value.source ?? 'manual' };
   if (typeof result.source !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(result.source)) invalid('Invalid schedule source');
-  keys(value.times, PRAYERS);
+  keys(value.times, SCHEDULE_FIELDS);
   result.times = Object.fromEntries(PRAYERS.map(p => [p, instant(value.times[p])]));
+  if (Object.hasOwn(value.times,'sunrise')) {
+    result.times.sunrise = instant(value.times.sunrise);
+    if (!(result.times.fajr < result.times.sunrise && result.times.sunrise < result.times.dhuhr) || localDate(new Date(result.times.sunrise),result.context.timezone) !== result.date) invalid('Invalid sunrise');
+  }
+  result.settingsRevision = value.settingsRevision == null ? null : revision(value.settingsRevision);
+  if (result.source === 'aladhan-v1' && (!result.times.sunrise || result.settingsRevision === null)) invalid('Provider schedules require Sunrise and a settings revision');
   if (PRAYERS.some((p,i) => i && result.times[p] <= result.times[PRAYERS[i-1]])) invalid('Prayer times must be strictly increasing');
   if (localDate(new Date(result.times.fajr),result.context.timezone) !== result.date) invalid('Fajr must belong to the schedule date');
   const next = new Date(`${result.date}T00:00:00Z`); next.setUTCDate(next.getUTCDate()+1);

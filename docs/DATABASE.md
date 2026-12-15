@@ -1,6 +1,6 @@
 # Prayer database foundation — Phase 5.1
 
-Status: implemented and tested against a disposable PostgreSQL 16 database. Migration `003_prayer_foundation.sql` is **pending production approval**. The running database remains at foundation migrations 001/002. No prayer commands, API fetches, reminders, missed-prayer decisions or analytics are enabled.
+Status: implemented and tested against a disposable PostgreSQL 16 database. Migration `003_prayer_foundation.sql` is **pending production approval**. Phase 5.2 adds a second pending migration, `004_prayer_schedule_api.sql`, and an unconnected API service. The running database remains at foundation migrations 001/002. No production prayer commands, API fetches, reminders, missed-prayer decisions or analytics are enabled.
 
 ## Model
 
@@ -70,8 +70,9 @@ Construct `PrayerRepository(pool, authenticatedUserId)` only after authenticatin
 | `getDaily(date?, { at? })` | Five prayer states; omitted date uses the configured zone at the supplied/current instant |
 | `getHistory({ from, to, includeUndone?, limit?, offset? })` | Inclusive date range; descending date then prayer order; defaults to active records |
 | `getEvents({ date, prayer, limit?, offset? })` | Newest-first revision history for that user's prayer |
-| `saveSchedule({ date, context, source?, times, fetchedAt?, expiresAt, rawResponse? })` | Store/upsert a full context-keyed daily cache entry |
-| `getSchedule({ date, context, source?, at?, includeExpired? })` | Fresh entry by default; explicit stale access returns `expired: true` |
+| `saveSchedule({ date, context, source?, times, fetchedAt?, expiresAt, rawResponse?, settingsRevision? })` | Store/upsert a full context-keyed daily cache entry; optional Sunrise for manual records, required for API records |
+| `getSchedule({ date, context, source?, at?, includeExpired?, settingsRevision? })` | Fresh entry by default; explicit stale access returns `expired: true`; exact revision match |
+| `getScheduleConfiguration()` | Settings plus server-owned revision for API cache coherence |
 
 History defaults to 100 rows and permits at most 200 rows per call. Callers can page using a nonnegative offset. No SQL identifier is derived from request data; all values are bound parameters. This foundation exposes no HTTP/Telegram prayer endpoint.
 
@@ -84,6 +85,8 @@ History defaults to 100 rows and permits at most 200 rows per call. Callers can 
 `fetchedAt` describes when the schedule was fetched/prepared; `storedAt` is database storage time; `expiresAt` must be later than `fetchedAt`. Reads require fetch time not after the query instant. Expired entries are hidden unless requested explicitly, so a later adapter can deliberately choose stale fallback. A stale/older fetch cannot replace a newer entry for the same context. Optional raw response must be an object and is limited to 256 KiB by both input and database checks. PostgreSQL's JSON rendering can add whitespace, so its byte check is the final authority near that limit.
 
 No HTTP calls, refresh scheduling, network retries, cache cleanup job or API failure policy is introduced in Phase 5.1. Cache replacement does not rewrite prayer logs/events.
+
+Phase 5.2 extends this contract with nullable Sunrise and cache settings revision fields, plus a server-owned revision in prayer settings. Manual five-time schedules remain compatible; `aladhan-v1` repository writes require all six times and a positive matching revision. Calculation changes increment the settings revision and late old-configuration writes are rejected under a short row lock. [ALADHAN.md](ALADHAN.md) describes the provider service and exact offline/cache semantics. Both migrations 003/004 are required for that source contract; neither is installed in production.
 
 ## User isolation
 

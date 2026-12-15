@@ -5,6 +5,9 @@ import pg from 'pg';
 import { createPool } from '../../src/database.mjs';
 import { PrayerRepository, PrayerConflictError, PrayerStateError } from '../../src/prayers/repository.mjs';
 import { localDate } from '../../src/utils/time.mjs';
+import {AladhanClient,PrayerProviderError} from '../../src/prayers/aladhan.mjs';
+import {PrayerScheduleService} from '../../src/prayers/schedule-service.mjs';
+import {providerFetcher,fixtureContext,fixtureDate} from '../fixtures/aladhan.mjs';
 if(process.env.DD_ISOLATED_PRAYER_TEST!=='1'||process.env.DD_DB_HOST!=='prayer-test-db'||!/^dd_prayer_test_[a-f0-9]{12}$/.test(process.env.POSTGRES_DB??'')) throw new Error('Refusing to run migrations outside disposable prayer test database');
 const admin=new pg.Pool({host:process.env.DD_DB_HOST,user:'dd_test_admin',database:process.env.POSTGRES_DB,password:'isolated-test-fixture'});
 const pool=createPool();
@@ -22,15 +25,28 @@ before(async()=>{
   await assert.rejects(c.query('SELECT 1/0'));await c.query('ROLLBACK');
   assert.equal((await c.query("SELECT to_regclass('daily_discipline.prayer_logs') AS table_name")).rows[0].table_name,null);
   assert.equal((await c.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n,2);
-  for(let pass=0;pass<2;pass++){await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(817346002)');for(const file of ['001_foundation.sql','002_response_receipts.sql','003_prayer_foundation.sql'])await c.query(readFileSync(`database/migrations/${file}`,'utf8'));await c.query('COMMIT');}
+  for(let pass=0;pass<2;pass++){
+   await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(817346002)');
+   for(const file of ['001_foundation.sql','002_response_receipts.sql','003_prayer_foundation.sql','004_prayer_schedule_api.sql']){
+    if(file==='004_prayer_schedule_api.sql'&&pass===0){
+     await c.query('INSERT INTO users(telegram_id) VALUES(29)');await c.query("SELECT set_config('daily_discipline.user_id','29',true)");
+     await c.query("INSERT INTO prayer_settings(user_id,latitude,longitude,timezone,calculation_method) VALUES(29,1,1,'UTC',3)");
+     await c.query("INSERT INTO prayer_schedules(user_id,local_date,latitude,longitude,timezone,calculation_method,asr_method,source,fajr_at,dhuhr_at,asr_at,maghrib_at,isha_at,fetched_at,expires_at) VALUES(29,'2026-01-01',1,1,'UTC',3,'standard','manual','2026-01-01T03:00Z','2026-01-01T10:00Z','2026-01-01T13:00Z','2026-01-01T15:00Z','2026-01-01T17:00Z','2025-12-31T20:00Z','2026-01-02T00:00Z')");
+     await c.query('SAVEPOINT api_migration_rollback');await c.query(readFileSync(`database/migrations/${file}`,'utf8'));await assert.rejects(c.query('SELECT 1/0'));await c.query('ROLLBACK TO SAVEPOINT api_migration_rollback');
+     assert.equal((await c.query("SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='daily_discipline.prayer_schedules'::regclass AND attname='sunrise_at' AND NOT attisdropped) AS present")).rows[0].present,false);
+    }
+    await c.query(readFileSync(`database/migrations/${file}`,'utf8'));
+   }
+   await c.query('COMMIT');
+  }
  }
  finally{c.release();}
- await admin.query('INSERT INTO daily_discipline.users(telegram_id) SELECT generate_series(1,30)');
+ await admin.query('INSERT INTO daily_discipline.users(telegram_id) SELECT generate_series(1,30) ON CONFLICT DO NOTHING');
  await admin.query("INSERT INTO daily_discipline.user_settings(user_id,language) VALUES(30,'ar'); INSERT INTO daily_discipline.telegram_messages(chat_id,message_id,direction,sent_at) VALUES(30,1,'outgoing',now()); INSERT INTO daily_discipline.processed_telegram_updates(update_id,chat_id,payload,status) VALUES(30,30,'{}','done')");
 });
 after(async()=>{await pool.end();await admin.end();});
 test('migrations are idempotent, owned by the non-superuser, and force RLS',async()=>{
- assert.equal((await pool.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n,3);
+ assert.equal((await pool.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n,4);
  const role=(await pool.query('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user')).rows[0];assert.equal(role.rolsuper,false);assert.equal(role.rolbypassrls,false);
  const tables=(await pool.query("SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid IN ('daily_discipline.prayer_settings'::regclass,'daily_discipline.prayer_schedules'::regclass,'daily_discipline.prayer_logs'::regclass,'daily_discipline.prayer_log_events'::regclass)")).rows;
  assert.equal(tables.length,4);assert(tables.every(t=>t.relrowsecurity&&t.relforcerowsecurity));
@@ -132,4 +148,47 @@ test('reapplying the migration preserves settings, cache, logs and audit records
  const before=await counts();
  const c=await pool.connect();try{await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(817346002)');await c.query(readFileSync('database/migrations/003_prayer_foundation.sql','utf8'));await c.query('COMMIT');}finally{c.release();}
  assert.deepEqual(await counts(),before);
+});
+test('migration 004 preserves legacy five-time schedules without fabricating Sunrise',async()=>{
+ const r=repo(29);const legacy=await r.getSchedule({date:'2026-01-01',context:{latitude:1,longitude:1,timezone:'UTC',calculationMethod:3,asrMethod:'standard'},at:'2026-01-01T12:00:00Z'});
+ assert.equal(legacy.sunrise,null);assert.equal(legacy.settingsRevision,null);assert.equal(legacy.fajr,'2026-01-01T03:00:00.000Z');assert.equal((await r.getScheduleConfiguration()).revision,1);
+});
+test('settings revisions invalidate calculation changes, including switching back, but preserve label-only cache validity',async()=>{
+ const r=repo(15);await r.configure(fixtureContext);const first=await r.getScheduleConfiguration();assert.equal(first.revision,1);
+ await r.configure({locationName:'Fixture renamed'});assert.equal((await r.getScheduleConfiguration()).revision,1);
+ await r.configure({asrMethod:'hanafi'});assert.equal((await r.getScheduleConfiguration()).revision,2);
+ await r.configure({asrMethod:'standard'});assert.equal((await r.getScheduleConfiguration()).revision,3);
+});
+test('API service persists Sunrise and reuses PostgreSQL cache across service/repository instances with user isolation',async()=>{
+ const r=repo(16);await r.configure(fixtureContext);const mock=providerFetcher(),client=new AladhanClient({fetcher:mock.fetcher});const now=()=>new Date('2026-01-01T00:00:00Z');
+ const service=new PrayerScheduleService(r,{provider:client,now});const results=await Promise.all(Array.from({length:10},()=>service.get({date:fixtureDate})));
+ assert(results.every(x=>['fresh','cached'].includes(x.state)));assert(results.some(x=>x.state==='fresh'));assert.equal(mock.calls.filter(x=>x.includes('/timings/')).length,1);assert.equal(results[0].schedule.times.sunrise,'2026-01-01T04:30:00.000Z');
+ const restarted=new PrayerScheduleService(repo(16),{provider:{getSchedule:async()=>{throw new Error('offline fixture')}},now});assert.equal((await restarted.get({date:fixtureDate})).state,'cached');
+ assert((await r.getDaily(fixtureDate)).prayers.every(x=>x.state==='unrecorded'));assert.throws(()=>r.complete({date:fixtureDate,prayer:'sunrise'}));
+ const b=repo(17);await b.configure(fixtureContext);const second=new PrayerScheduleService(b,{provider:client,now});assert.equal((await second.get({date:fixtureDate})).state,'fresh');assert.equal(mock.calls.filter(x=>x.includes('/timings/')).length,2);
+});
+test('persistent stale fallback is exact and settings changes invalidate it without deleting cached rows',async()=>{
+ const r=repo(18);await r.configure(fixtureContext);let instant=new Date('2026-01-01T00:00:00Z');const now=()=>new Date(instant);
+ const mock=providerFetcher(),client=new AladhanClient({fetcher:mock.fetcher});const service=new PrayerScheduleService(r,{provider:client,now,cacheTtlMs:1000});
+ await service.get({date:fixtureDate});instant=new Date(+instant+2000);client.getSchedule=async()=>{throw new PrayerProviderError('dns','network_error',{networkCode:'EAI_AGAIN'})};
+ assert.equal((await service.get({date:fixtureDate})).state,'expired');assert.equal((await service.get({date:fixtureDate,allowStale:false})).state,'unavailable');assert.equal((await service.get({date:'2026-01-02'})).state,'unavailable');
+ await r.configure({calculationMethod:2});assert.equal((await service.get({date:fixtureDate})).state,'unavailable');await r.configure({calculationMethod:3});assert.equal((await service.get({date:fixtureDate})).state,'unavailable');
+ assert.equal((await scoped(18,c=>c.query('SELECT count(*)::int AS n FROM prayer_schedules'))).rows[0].n,1);
+});
+test('repository prevents late old-configuration API responses from being persisted',async()=>{
+ const r=repo(19);await r.configure(fixtureContext);const mock=providerFetcher(),client=new AladhanClient({fetcher:mock.fetcher});const original=client.getSchedule.bind(client);
+ client.getSchedule=async args=>{const response=await original(args);await r.configure({asrMethod:'hanafi'});return response;};
+ const service=new PrayerScheduleService(r,{provider:client,now:()=>new Date('2026-01-01T00:00:00Z')});assert.equal((await service.get({date:fixtureDate})).reason,'configuration_changed');
+ assert.equal((await scoped(19,c=>c.query('SELECT count(*)::int AS n FROM prayer_schedules'))).rows[0].n,0);
+});
+test('Sunrise constraints and response revalidation prevent serving corrupted persisted schedules',async()=>{
+ const r=repo(20);await r.configure(fixtureContext);const mock=providerFetcher(),client=new AladhanClient({fetcher:mock.fetcher}),now=()=>new Date('2026-01-01T00:00:00Z');const service=new PrayerScheduleService(r,{provider:client,now});await service.get({date:fixtureDate});
+ await assert.rejects(scoped(20,c=>c.query('UPDATE prayer_schedules SET sunrise_at=fajr_at')),e=>e.code==='23514');
+ await scoped(20,c=>c.query("UPDATE prayer_schedules SET raw_response=jsonb_set(raw_response,'{data,meta,school}','\"HANAFI\"')"));
+ client.getSchedule=async()=>{throw new Error('offline fixture')};const result=await service.get({date:fixtureDate});assert.equal(result.state,'unavailable');assert.equal(result.schedule,null);
+});
+test('reapplying API migration preserves settings revisions, cache and completion history',async()=>{
+ const snapshot=async()=>({settings:(await admin.query('SELECT user_id::text,settings_revision FROM daily_discipline.prayer_settings ORDER BY user_id')).rows,schedules:(await admin.query('SELECT id,settings_revision,sunrise_at FROM daily_discipline.prayer_schedules ORDER BY id')).rows,events:(await admin.query('SELECT count(*)::int AS n FROM daily_discipline.prayer_log_events')).rows[0].n});
+ const before=await snapshot();const c=await pool.connect();try{await c.query('BEGIN');await c.query(readFileSync('database/migrations/004_prayer_schedule_api.sql','utf8'));await c.query('COMMIT');}finally{c.release();}
+ assert.deepEqual(await snapshot(),before);
 });

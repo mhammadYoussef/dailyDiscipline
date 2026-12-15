@@ -2,7 +2,7 @@
 
 ## Existing environment
 
-Phase 5.1 is source/test-only. Do not apply `003_prayer_foundation.sql` to the running database before approval. Bootstrap is intentionally pinned to migrations 001/002. The isolated prayer test command is `npm.cmd run test:prayers:integration`; it creates and cleans up its own internal network and temporary PostgreSQL database. See [DATABASE.md](DATABASE.md) for the schema and future approved migration procedure.
+Phases 5.1/5.2 are source/test-only. Do not apply `003_prayer_foundation.sql` or `004_prayer_schedule_api.sql` to the running database before explicit approval. Bootstrap is intentionally pinned to migrations 001/002. The isolated prayer/API test command is `npm.cmd run test:prayers:integration`; it creates and cleans up its own internal network and temporary PostgreSQL database. See [DATABASE.md](DATABASE.md) and [ALADHAN.md](ALADHAN.md) for schema, API and future approved deployment requirements. No API-service wiring or production rebuild is required to review Phase 5.2.
 
 Run commands from `<project-directory>` using Node 24.15.0 and Docker Compose. Keep PostgreSQL 16 and existing named volumes. n8n is private at `http://localhost:5678`. The canonical `WEBHOOK_URL` is now explicitly set alongside the original setting. No Tailscale routes need modification: port 443 continues proxying to 3847; port 8443 proxies only `/webhook` and `/webhook-test` to n8n. The app has no host port.
 

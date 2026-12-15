@@ -2,9 +2,10 @@ import { localDate } from '../utils/time.mjs';
 import * as v from './validation.mjs';
 export class PrayerConflictError extends Error { constructor() { super('Prayer record changed; reload before correcting it'); this.name = 'PrayerConflictError'; } }
 export class PrayerStateError extends Error { constructor() { super('An active completion is required for correction'); this.name = 'PrayerStateError'; } }
+export class PrayerConfigurationChangedError extends Error { constructor() { super('Prayer calculation settings changed during retrieval'); this.name = 'PrayerConfigurationChangedError'; } }
 const settingFields = `latitude::double precision,longitude::double precision,location_name AS "locationName",timezone,calculation_method AS "calculationMethod",asr_method AS "asrMethod"`;
 const logFields = `id,user_id::text AS "userId",prayer_date::text AS date,prayer,timezone,completed_at AS "completedAt",reported_at AS "reportedAt",updated_at AS "updatedAt",undone_at AS "undoneAt",revision`;
-const scheduleFields = `id,user_id::text AS "userId",local_date::text AS date,${settingFields.replace('location_name AS "locationName",','')},source,fajr_at AS fajr,dhuhr_at AS dhuhr,asr_at AS asr,maghrib_at AS maghrib,isha_at AS isha,fetched_at AS "fetchedAt",expires_at AS "expiresAt",stored_at AS "storedAt",raw_response AS "rawResponse"`;
+const scheduleFields = `id,user_id::text AS "userId",local_date::text AS date,${settingFields.replace('location_name AS "locationName",','')},source,fajr_at AS fajr,sunrise_at AS sunrise,dhuhr_at AS dhuhr,asr_at AS asr,maghrib_at AS maghrib,isha_at AS isha,fetched_at AS "fetchedAt",expires_at AS "expiresAt",stored_at AS "storedAt",raw_response AS "rawResponse",settings_revision AS "settingsRevision"`;
 const serialize = row => row ? Object.fromEntries(Object.entries(row).map(([k,val]) => [k,val instanceof Date ? val.toISOString() : val])) : null;
 export class PrayerRepository {
   constructor(pool, authenticatedUserId) { this.pool = pool; this.userId = v.userId(authenticatedUserId); }
@@ -21,6 +22,14 @@ export class PrayerRepository {
     return (await c.query(`SELECT ${settingFields} FROM daily_discipline.prayer_settings WHERE user_id=$1`,[this.userId])).rows[0] ?? { ...v.DEFAULT_SETTINGS };
   }
   getSettings() { return this.transaction(c => this.readSettings(c)); }
+  getScheduleConfiguration() {
+    return this.transaction(async c => {
+      const row = (await c.query(`SELECT ${settingFields},settings_revision FROM daily_discipline.prayer_settings WHERE user_id=$1`,[this.userId])).rows[0];
+      if (!row) return { settings: { ...v.DEFAULT_SETTINGS }, revision: 0 };
+      const { settings_revision: revision, ...settings } = row;
+      return { settings, revision };
+    });
+  }
   configure(patch) {
     v.keys(patch,Object.keys(v.DEFAULT_SETTINGS));
     return this.transaction(async c => {
@@ -96,16 +105,21 @@ export class PrayerRepository {
   saveSchedule(input) {
     const s = v.schedule(input), x = s.context;
     return this.transaction(async c => {
-      const values = [this.userId,s.date,x.latitude,x.longitude,x.timezone,x.calculationMethod,x.asrMethod,s.source,...v.PRAYERS.map(p=>s.times[p]),s.fetchedAt,s.expiresAt,s.rawResponse];
-      const row = await c.query(`INSERT INTO daily_discipline.prayer_schedules(user_id,local_date,latitude,longitude,timezone,calculation_method,asr_method,source,fajr_at,dhuhr_at,asr_at,maghrib_at,isha_at,fetched_at,expires_at,raw_response) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-        ON CONFLICT(user_id,local_date,latitude,longitude,timezone,calculation_method,asr_method,source) DO UPDATE SET fajr_at=$9,dhuhr_at=$10,asr_at=$11,maghrib_at=$12,isha_at=$13,fetched_at=$14,expires_at=$15,raw_response=$16,stored_at=clock_timestamp() WHERE EXCLUDED.fetched_at>=prayer_schedules.fetched_at RETURNING ${scheduleFields}`,values);
+      if (s.settingsRevision !== null) {
+        const current = (await c.query(`SELECT ${settingFields},settings_revision FROM daily_discipline.prayer_settings WHERE user_id=$1 FOR SHARE`,[this.userId])).rows[0];
+        if (!current || current.settings_revision !== s.settingsRevision || Object.entries(x).some(([key,value])=>current[key] !== value)) throw new PrayerConfigurationChangedError();
+      }
+      const values = [this.userId,s.date,x.latitude,x.longitude,x.timezone,x.calculationMethod,x.asrMethod,s.source,...v.PRAYERS.map(p=>s.times[p]),s.fetchedAt,s.expiresAt,s.rawResponse,s.times.sunrise ?? null,s.settingsRevision];
+      const row = await c.query(`INSERT INTO daily_discipline.prayer_schedules(user_id,local_date,latitude,longitude,timezone,calculation_method,asr_method,source,fajr_at,dhuhr_at,asr_at,maghrib_at,isha_at,fetched_at,expires_at,raw_response,sunrise_at,settings_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        ON CONFLICT(user_id,local_date,latitude,longitude,timezone,calculation_method,asr_method,source) DO UPDATE SET fajr_at=$9,dhuhr_at=$10,asr_at=$11,maghrib_at=$12,isha_at=$13,fetched_at=$14,expires_at=$15,raw_response=$16,sunrise_at=$17,settings_revision=$18,stored_at=clock_timestamp() WHERE (EXCLUDED.settings_revision IS NOT NULL AND EXCLUDED.settings_revision IS DISTINCT FROM prayer_schedules.settings_revision) OR EXCLUDED.fetched_at>=prayer_schedules.fetched_at RETURNING ${scheduleFields}`,values);
       const saved = row.rows[0] ?? (await c.query(`SELECT ${scheduleFields} FROM daily_discipline.prayer_schedules WHERE user_id=$1 AND local_date=$2 AND latitude=$3 AND longitude=$4 AND timezone=$5 AND calculation_method=$6 AND asr_method=$7 AND source=$8`,values.slice(0,8))).rows[0];
       return { written: row.rowCount > 0, schedule: serialize(saved) };
     });
   }
-  getSchedule({ date, context, source = 'manual', at = new Date(), includeExpired = false }) {
+  getSchedule({ date, context, source = 'manual', at = new Date(), includeExpired = false, settingsRevision = null }) {
     v.dateOnly(date); const x = v.context(context), asOf = v.instant(at);
     if (typeof source !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(source) || typeof includeExpired !== 'boolean') throw new v.PrayerValidationError('Invalid cache lookup');
-    return this.transaction(async c => serialize((await c.query(`SELECT ${scheduleFields},expires_at <= $9::timestamptz AS expired FROM daily_discipline.prayer_schedules WHERE user_id=$1 AND local_date=$2 AND latitude=$3 AND longitude=$4 AND timezone=$5 AND calculation_method=$6 AND asr_method=$7 AND source=$8 AND fetched_at<=$9::timestamptz AND ($10::boolean OR expires_at>$9::timestamptz)`,[this.userId,date,x.latitude,x.longitude,x.timezone,x.calculationMethod,x.asrMethod,source,asOf,includeExpired])).rows[0]));
+    if (settingsRevision !== null) v.revision(settingsRevision);
+    return this.transaction(async c => serialize((await c.query(`SELECT ${scheduleFields},expires_at <= $9::timestamptz AS expired FROM daily_discipline.prayer_schedules WHERE user_id=$1 AND local_date=$2 AND latitude=$3 AND longitude=$4 AND timezone=$5 AND calculation_method=$6 AND asr_method=$7 AND source=$8 AND fetched_at<=$9::timestamptz AND ($10::boolean OR expires_at>$9::timestamptz) AND settings_revision IS NOT DISTINCT FROM $11::integer`,[this.userId,date,x.latitude,x.longitude,x.timezone,x.calculationMethod,x.asrMethod,source,asOf,includeExpired,settingsRevision])).rows[0]));
   }
 }

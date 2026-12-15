@@ -3,7 +3,7 @@ DailyDiscipline — Telegram Prayer & Habit Tracker
 
 Code-first foundation (phases 1–4). The interactive Telegram interface, English/Arabic settings, persistent message tracking, clear-conversation handler, update deduplication and n8n deployment tooling are implemented. Telegram prayer recording, habit CRUD, reminders and analytics are explicitly **not implemented**.
 
-Phase 5.1 adds a **database-only prayer foundation**: settings, schedule-cache storage, completion/correction/undo repositories and isolated database tests. Its migration is pending approval and is not applied to the running database. Telegram prayer recording and external API integration remain disabled. See [database documentation](docs/DATABASE.md).
+Phase 5.1 adds a **database-only prayer foundation**: settings, schedule-cache storage, completion/correction/undo repositories and isolated database tests. Phase 5.2 adds an AlAdhan client and cache-first schedule service as unconnected backend libraries. Migrations 003/004 are not applied to production; the running Telegram app has no prayer/API integration yet. See [database documentation](docs/DATABASE.md) and [AlAdhan architecture and testing](docs/ALADHAN.md).
 
 The existing n8n/PostgreSQL Compose services and volumes are reused. One private Node service runs tested application code; only n8n owns the Telegram webhook. No paid APIs are required.
 
@@ -33,4 +33,4 @@ Deployment imports drafts, preserves other workflows and credentials, and refuse
 
 Send `/start` in your authorized private chat. All eight buttons respond; Settings changes language persistently. Send `clear` or `/clear` to delete tracked messages that Telegram permits deleting and open a fresh menu. Progress/settings are retained. Messages predating tracking or outside Telegram's deletion window cannot be removed by this feature.
 
-Run `npm.cmd run test:prayers:integration` for the disposable PostgreSQL 16 prayer suite. `npm.cmd run test:integration` includes it alongside the existing foundation integration tests. No production service restart is needed. Bootstrap deliberately remains limited to migrations 001/002; do not apply 003 to production before review and explicit approval.
+Run `npm.cmd run test:prayers:integration` for the disposable PostgreSQL 16 prayer/API suite. `npm.cmd run test:integration` includes it alongside the existing foundation integration tests. No production service restart is needed. Bootstrap deliberately remains limited to migrations 001/002; do not apply 003/004 to production before explicit approval.

@@ -49,3 +49,9 @@ The new `PrayerRepository` is an unconnected library: the server, Telegram routi
 Actual completion time can be unknown, while reporting time is always server-owned. Explicit prayer dates support after-midnight reporting without reassigning the prayer day. Unrecorded prayers remain unrecorded; no missed/on-time/late inference, reminders or analytics are present.
 
 Migration 003 is tested only in disposable PostgreSQL 16. Foundation bootstrap is pinned to 001/002 so it cannot apply pending feature migrations automatically. Production approval and deliberate migration/deployment are still required. See [database model and repository contract](DATABASE.md).
+
+## Phase 5.2 — provider and cache library
+
+`PrayerScheduleService` reads a settings/revision snapshot, checks an exact persisted cache key, validates cached data, and only then calls `AladhanClient` on a miss/expiry. The client validates current catalog method support and all returned date/location/timezone/calculation metadata, offsets and six ordered instants. Settings revisions invalidate prior results without deletion, and a transactional write guard rejects responses from older settings. Sunrise is supporting schedule data; completion tracking still has five prayers.
+
+Results explicitly distinguish fresh, cached, expired/stale and unavailable. Offline fallback is exact-match and age-bounded, while database uncertainty fails closed. Concurrent loads are coalesced within a retained service instance. The libraries are not imported by the production server or workflow router. Migration 004, like 003, remains unapproved for production. See [ALADHAN.md](ALADHAN.md) for policies, API contract and future Telegram requirements.
