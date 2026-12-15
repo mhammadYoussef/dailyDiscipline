@@ -1,0 +1,107 @@
+{
+  "id": "ddTelegramRouter01",
+  "name": "WF-01 — Telegram Router",
+  "active": false,
+  "nodes": [
+    {
+      "id": "telegram-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "dd-telegram-router-v1",
+      "credentials": {
+        "telegramApi": {
+          "id": "BIND_EXISTING_TELEGRAM_CREDENTIAL",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "id": "normalize-and-authorize",
+      "name": "Normalize and Authorize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const features=[\"prayer\",\"habits\",\"create\",\"today\",\"progress\",\"streaks\",\"weekly\",\"settings\"];\nfunction normalize(update, allowedIds, botUsername = '') {\n  const callback = update?.callback_query;\n  const message = callback?.message ?? update?.message;\n  const sender = callback?.from ?? message?.from;\n  const id = String(sender?.id);\n  if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0 || !Number.isSafeInteger(message?.message_id) || message.message_id <= 0 || !Number.isSafeInteger(message?.date) || message.date <= 0 || sender?.is_bot || message?.chat?.type !== 'private' || String(message.chat.id) !== id || !allowedIds.includes(id)) return null;\n  if (callback && (typeof callback.id !== 'string' || !callback.id.length || callback.id.length > 256)) return null;\n  let action = 'unknown';\n  let language;\n  if (callback) {\n    const data = callback.data;\n    if (typeof data === 'string' && Buffer.byteLength(data) <= 64) {\n      if (/^dd:lang:(en|ar)$/.test(data)) { language = data.split(':')[2]; action = 'settings'; }\n      else if (data.startsWith('dd:menu:') && ['home', ...features].includes(data.slice(8))) action = data.slice(8);\n    }\n  } else {\n    const text = (typeof message.text === 'string' ? message.text : '').trim();\n    const command = text.match(/^\\/(start|menu|help|clear|cancel)(?:@([a-zA-Z0-9_]+))?(?:\\s.*)?$/i);\n    if (/^clear$/i.test(text)) action = 'clear';\n    else if (command && (!command[2] || command[2].toLowerCase() === botUsername.toLowerCase())) action = { start: 'home', menu: 'home', cancel: 'home', help: 'help', clear: 'clear' }[command[1].toLowerCase()];\n  }\n  return { updateId: String(update.update_id), chatId: id, userId: id, messageId: message.message_id, date: new Date(message.date * 1000), callbackId: callback?.id, direction: callback ? 'outgoing' : 'incoming', action, language };\n}\nconst update=$input.first().json;\nreturn normalize(update,[],\"\") ? [{json:update}] : [];"
+      },
+      "position": [
+        250,
+        0
+      ]
+    },
+    {
+      "id": "persist-and-deduplicate",
+      "name": "Persist and Deduplicate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "http://app:3000/updates",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "position": [
+        500,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ddInternalApi01",
+          "name": "DailyDiscipline Internal API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize and Authorize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize and Authorize": {
+      "main": [
+        [
+          {
+            "node": "Persist and Deduplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false,
+    "errorWorkflow": "ddErrorHandler01"
+  },
+  "pinData": {}
+}

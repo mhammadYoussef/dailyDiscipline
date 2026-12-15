@@ -1,0 +1,29 @@
+{
+  "id": "ddReminderEngine01",
+  "name": "WF-04 — Reminder Engine (not implemented)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "foundation-placeholder",
+      "name": "Foundation Placeholder",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "parameters": {},
+      "position": [
+        0,
+        0
+      ],
+      "notesInFlow": true,
+      "notes": "Not implemented. No tracking or scheduled notifications in phases 1–4."
+    }
+  ],
+  "connections": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false,
+    "errorWorkflow": "ddErrorHandler01"
+  },
+  "pinData": {}
+}

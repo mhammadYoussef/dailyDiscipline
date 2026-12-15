@@ -1,0 +1,18 @@
+{
+  "name": "daily-discipline", "version": "0.1.0", "private": true, "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:integration": "node --env-file=.env --test tests/integration/*.test.mjs",
+    "start": "node src/server.mjs",
+    "telegram:setup": "node --env-file=.env scripts/setup-telegram.mjs",
+    "workflows:generate": "node --env-file=.env scripts/generate-workflows.mjs",
+    "workflows:validate": "node scripts/validate-workflows.mjs",
+    "workflows:deploy": "node --env-file=.env scripts/deploy-workflows.mjs",
+    "bootstrap": "node --env-file=.env scripts/bootstrap.mjs",
+    "health": "node --env-file=.env scripts/health-check.mjs",
+    "test:runtime": "node --env-file=.env scripts/runtime-smoke.mjs",
+    "test:persistence": "node --env-file=.env scripts/verify-persistence.mjs"
+  },
+  "dependencies": { "pg": "8.16.3" }
+}
