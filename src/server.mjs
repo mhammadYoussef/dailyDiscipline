@@ -2,13 +2,13 @@ import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { config } from './config/index.mjs';
 import { createPool, Store } from './database.mjs';
-import { TelegramAPI } from './telegram/api.mjs';
+import { TelegramAPI, TelegramError } from './telegram/api.mjs';
 import { Handler } from './telegram/handler.mjs';
 const cfg = config();
 const pool = createPool();
 const store = new Store(pool);
 const handler = new Handler(store, new TelegramAPI(cfg.token), cfg);
-const log = code => console.log(JSON.stringify({ time: new Date().toISOString(), code }));
+const log = (code, details = {}) => console.log(JSON.stringify({ time: new Date().toISOString(), code, ...details }));
 const worker = await pool.connect();
 worker.on('error', () => { log('worker_connection_lost'); process.exit(1); });
 const lock = await worker.query('SELECT pg_try_advisory_lock(817346001) AS locked');
@@ -26,9 +26,9 @@ async function drain() {
     try {
       const response = await handler.process(row.payload);
       await worker.query("UPDATE processed_telegram_updates SET status='done',payload='{}',response_message_id=$2,finished_at=now() WHERE update_id=$1", [row.update_id, response.message_id]);
-    } catch {
+    } catch (error) {
       await worker.query("UPDATE processed_telegram_updates SET status='failed',error_code='handler_failed',finished_at=now() WHERE update_id=$1", [row.update_id]);
-      log('handler_failed');
+      log('handler_failed', error instanceof TelegramError ? { failure: error.kind, apiCode: error.code, ...(error.networkCode ? { networkCode: error.networkCode } : {}) } : { failure: 'internal' });
     }
   } catch { log('worker_failed'); }
   finally { working = false; }

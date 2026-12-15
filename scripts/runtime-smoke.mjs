@@ -5,7 +5,7 @@ import { randomInt } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { containerScript } from './docker.mjs';
 import { config } from '../src/config/index.mjs';
-import { TelegramAPI } from '../src/telegram/api.mjs';
+import { TelegramAPI, failureDetails } from '../src/telegram/api.mjs';
 const cfg = config(); const api = new TelegramAPI(cfg.token);
 function query(sql, values = []) {
   return JSON.parse(containerScript('app', `import {createPool} from './src/database.mjs';const p=createPool();try{const r=await p.query(${JSON.stringify(sql)},${JSON.stringify(values)});console.log(JSON.stringify(r.rows));}finally{await p.end();}`));
@@ -62,6 +62,7 @@ try {
   console.log('PASS: live bulk deletion of only two test-created bot messages; fresh tracked main menu sent');
   console.log('This used simulated updates, not human Telegram interaction. Full clear command and callback acceptance still need manual Telegram verification.');
 } catch (error) {
-  const reason = error?.code === 'ERR_ASSERTION' ? (typeof error.actual === 'number' && typeof error.expected === 'number' ? `assertion: received ${error.actual}, expected ${error.expected}` : 'assertion failed') : typeof error?.code === 'number' ? `Telegram API status ${error.code}` : error?.name === 'TimeoutError' ? 'request timeout' : 'request or processing failed';
+  const details = error?.code === 0 ? error : failureDetails(error);
+  const reason = error?.code === 'ERR_ASSERTION' ? (typeof error.actual === 'number' && typeof error.expected === 'number' ? `assertion: received ${error.actual}, expected ${error.expected}` : 'assertion failed') : error?.code === 0 ? `Telegram ${details.kind} failure${details.networkCode ? ` (${details.networkCode})` : ''}` : typeof error?.code === 'number' ? `Telegram API status ${error.code}` : `${details.kind} failure${details.networkCode ? ` (${details.networkCode})` : ''}`;
   console.error(`Runtime smoke failed at: ${stage} (${reason}). Secrets and raw API details suppressed. Check health and sanitized logs.`); process.exitCode = 1;
 }

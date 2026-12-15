@@ -4,7 +4,7 @@ import { Handler } from '../src/telegram/handler.mjs';
 import { normalize } from '../src/security/updates.mjs';
 import { screen, features, commands } from '../src/telegram/menus/index.mjs';
 import { clearConversation } from '../src/telegram/clear-conversation/index.mjs';
-import { TelegramAPI, TelegramError } from '../src/telegram/api.mjs';
+import { TelegramAPI, TelegramError, failureDetails } from '../src/telegram/api.mjs';
 import { setupTelegram } from '../scripts/setup-telegram.mjs';
 import { validateWorkflows } from '../scripts/validate-workflows.mjs';
 import { localDate } from '../src/utils/time.mjs';
@@ -145,6 +145,22 @@ test('Telegram API supplies timeout signal and never automatically retries ambig
   let attempts = 0;
   const api = new TelegramAPI('x', { fetcher: async (_url, options) => { attempts++; assert(options.signal instanceof AbortSignal); throw new Error('timeout'); } });
   await assert.rejects(api.call('sendMessage')); assert.equal(attempts, 1);
+});
+test('transport failures retain only safe DNS/TLS/timeout/connection diagnostics', async () => {
+  for (const [code, kind] of [['ENOTFOUND','dns'], ['ECONNRESET','connection'], ['UND_ERR_CONNECT_TIMEOUT','timeout'], ['ERR_TLS_CERT_ALTNAME_INVALID','tls']]) {
+    let attempts = 0;
+    const api = new TelegramAPI('SECRET', { fetcher: async () => { attempts++; throw new TypeError('https://tokenSECRET', { cause: Object.assign(new Error('SECRET'), { code }) }); } });
+    await assert.rejects(api.call('sendMessage'), error => {
+      assert.equal(error.code, 0); assert.equal(error.kind, kind); assert.equal(error.networkCode, code);
+      assert.equal(error.cause, undefined); assert(!JSON.stringify(error).includes('SECRET')); assert(!error.message.includes('SECRET'));
+      return true;
+    });
+    assert.equal(attempts, 1);
+  }
+  assert.deepEqual(failureDetails({ name: 'TimeoutError' }), { kind: 'timeout' });
+  assert.deepEqual(failureDetails({ code: 'SECRET', cause: { message: 'SECRET' } }), { kind: 'transport' });
+  assert.deepEqual(failureDetails({ errors: [{ code: 'EAI_AGAIN' }] }), { kind: 'dns', networkCode: 'EAI_AGAIN' });
+  assert.deepEqual(failureDetails(new SyntaxError('SECRET')), { kind: 'response' });
 });
 test('setup is repeatable, verifies identity first and never changes webhook', async () => {
   const calls = []; const api = { call: async (m, b) => { calls.push([m,b]); return m === 'getMe' ? { is_bot: true } : true; } };
