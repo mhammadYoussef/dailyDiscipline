@@ -1,5 +1,9 @@
 # Prayer deployment and recovery runbook
 
+## Phase 5.5 review checkpoint
+
+The initial rollout below has completed: production is on `f05f6b4` with migrations 001–005 and user-confirmed manual acceptance. Phase 5.5 history is source-only, awaiting review. It needs no new migration, credential binding, trigger or route change. After separate release approval, preserve the current image/backup and deploy only the updated app; validate the [history checklist](PRAYER_HISTORY.md). Do not repeat the historical initial migration procedure below for this update.
+
 **Preparation only. No production migration, image deployment, restart, workflow publication or restoration was performed during phases 5.3/5.4. Every mutating command below requires the owner's explicit deployment approval.**
 
 ## Pre-deployment review

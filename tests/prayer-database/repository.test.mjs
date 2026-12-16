@@ -14,6 +14,7 @@ import { Store } from '../../src/database.mjs';
 import { PRAYERS } from '../../src/prayers/validation.mjs';
 import { TelegramError } from '../../src/telegram/api.mjs';
 import { spawn } from 'node:child_process';
+import {shiftDate} from '../../src/prayers/calendar.mjs';
 if(process.env.DD_ISOLATED_PRAYER_TEST!=='1'||process.env.DD_DB_HOST!=='prayer-test-db'||!/^dd_prayer_test_[a-f0-9]{12}$/.test(process.env.POSTGRES_DB??'')) throw new Error('Refusing to run migrations outside disposable prayer test database');
 const admin=new pg.Pool({host:process.env.DD_DB_HOST,user:'dd_test_admin',database:process.env.POSTGRES_DB,password:'isolated-test-fixture'});
 const pool=createPool();
@@ -51,7 +52,7 @@ before(async()=>{
   }
  }
  finally{c.release();}
- await admin.query('INSERT INTO daily_discipline.users(telegram_id) SELECT generate_series(1,60) ON CONFLICT DO NOTHING');
+ await admin.query('INSERT INTO daily_discipline.users(telegram_id) SELECT generate_series(1,80) ON CONFLICT DO NOTHING');
  await admin.query("INSERT INTO daily_discipline.user_settings(user_id,language) VALUES(30,'ar'); INSERT INTO daily_discipline.telegram_messages(chat_id,message_id,direction,sent_at) VALUES(30,1,'outgoing',now()); INSERT INTO daily_discipline.processed_telegram_updates(update_id,chat_id,payload,status) VALUES(30,30,'{}','done')");
 });
 after(async()=>{await pool.end();await admin.end();});
@@ -292,4 +293,74 @@ test('unauthorized prayer callbacks never enter the database, mutate records or 
  const f=uiFixture(45);await f.configure();await f.press('pick','fajr');const data=f.last.reply_markup.inline_keyboard[0][0].callback_data,n=f.calls.length;
  await f.dispatch(null,{raw:{update_id:9999999,callback_query:{id:'unauthorized',data,from:{id:46},message:{message_id:123,date:1,chat:{id:45,type:'private'}}}}});
  assert.equal(f.calls.length,n);assert.equal((await repo(45).getDaily(fixtureDate)).prayers[0].state,'unrecorded');assert.equal((await pool.query('SELECT count(*)::int AS n FROM processed_telegram_updates WHERE update_id=9999999')).rows[0].n,0);
+});
+
+const historyNow=()=>new Date('2026-01-07T12:00:00Z');
+const historyFixture=(id,options={})=>uiFixture(id,{now:historyNow,...options});
+async function openPast(f,date='2026-01-06'){
+ await f.dispatch('dd:menu:prayer',{callback:true});await f.press('history');
+ if((await f.ui.repository(f.handler.config.ids[0]).getInterface()).state.date!==date){await f.press('date');await f.dispatch(date);}
+}
+test('history UI navigates stored calendar dates and returns to Today without changing records',async()=>{
+ const f=historyFixture(47);await f.configure();await openPast(f);await f.press('prev');assert.equal((await uiRepo(47).getInterface()).state.date,'2026-01-05');await f.press('next');await f.press('date');await f.dispatch('2025-12-31');assert.match(f.last.text,/2025-12-31/);await f.press('today');assert.equal((await uiRepo(47).getInterface()).state.date,'2026-01-07');assert.equal((await repo(47).getHistory({from:'2025-01-01',to:'2026-12-31'})).length,0);
+});
+test('historical five-prayer logging is persistent, duplicate-safe and preserves unknown actual time',async()=>{
+ const f=historyFixture(48);await f.configure();await openPast(f);
+ for(const prayer of PRAYERS){await f.press('pick',prayer);const duplicate=f.last.reply_markup.inline_keyboard[0][0].callback_data;await f.press('complete');await f.dispatch(duplicate,{callback:true});assert.equal((await uiRepo(48).getInterface()).state.date,'2026-01-06');}
+ assert.match(f.last.text,/5\/5 · 100%/);const records=await repo(48).getHistory({from:'2026-01-06',to:'2026-01-06'});assert.equal(records.length,5);assert(records.every(r=>r.completedAt===null&&r.date==='2026-01-06'&&r.timezone==='Asia/Beirut'&&r.revision===1));for(const prayer of PRAYERS)assert.equal((await repo(48).getEvents({date:'2026-01-06',prayer})).length,1);
+ const reconstructed=historyFixture(48);await openPast(reconstructed);assert.match(reconstructed.last.text,/5\/5 · 100%/);
+});
+test('historical correction, undo and restoration retain the original date/report time and append audit events',async()=>{
+ const f=historyFixture(49);await f.configure();await openPast(f);await f.press('pick','fajr');await f.press('complete');const original=(await repo(49).getDaily('2026-01-06')).prayers[0].record;
+ await f.press('pick','fajr');await f.press('correct');await f.dispatch('2026-01-06T05:15:00+02:00');let record=(await repo(49).getDaily('2026-01-06')).prayers[0].record;assert.equal(record.completedAt,'2026-01-06T03:15:00.000Z');assert.equal(record.reportedAt,original.reportedAt);assert.equal(record.date,original.date);
+ await f.press('pick','fajr');const stale=f.last.reply_markup.inline_keyboard[0][0].callback_data;await f.press('undo');assert.match(f.last.text,/0\/5 · 0%/);await f.press('pick','fajr');await f.press('restore');await f.dispatch(stale,{callback:true});record=(await repo(49).getDaily('2026-01-06')).prayers[0].record;assert.equal(record.timezone,'Asia/Beirut');assert.equal(record.revision,4);assert.equal(record.completedAt,'2026-01-06T03:15:00.000Z');assert.deepEqual((await repo(49).getEvents({date:'2026-01-06',prayer:'fajr'})).map(e=>e.action),['restore','undo','correct','complete']);
+});
+test('changed current timezone cannot reinterpret saved historical dates or new backfills on that recorded day',async()=>{
+ const f=historyFixture(50);await f.configure();await repo(50).complete({date:'2026-01-06',prayer:'fajr'});const before=(await repo(50).getDaily('2026-01-06')).prayers[0].record;
+ await repo(50).configure({timezone:'UTC',calculationMethod:2});await openPast(f);assert.match(f.last.text,/2026-01-06 · Asia\/Beirut/);await f.press('pick','dhuhr');await f.press('complete');const day=await repo(50).getDaily('2026-01-06');assert.equal(day.prayers[1].record.timezone,'Asia/Beirut');assert.deepEqual(day.prayers[0].record,before);assert.equal((await repo(50).getSettings()).timezone,'UTC');
+});
+test('old-context saved schedules remain available offline after cache expiration and profile changes',async()=>{
+ let instant=new Date('2026-01-07T12:00:00Z');const mock=providerFetcher(),provider=new AladhanClient({fetcher:mock.fetcher});const f=historyFixture(51,{provider,now:()=>new Date(instant)});await f.configure();const service=f.ui.service(uiRepo(51));await service.get({date:'2026-01-06'});
+ const original=(await uiRepo(51).getStoredSchedules({date:'2026-01-06'}))[0];await repo(51).configure({timezone:'UTC',calculationMethod:2,asrMethod:'hanafi'});instant=new Date('2026-01-20T12:00:00Z');provider.getSchedule=async()=>{throw new PrayerProviderError('dns','network_error')};const count=mock.calls.length;
+ await openPast(f);assert.match(f.last.text,/Saved provider schedule snapshot/);assert.match(f.last.text,/Archive cache expiry/);assert.match(f.last.text,/Calculation method: 3/);assert.match(f.last.text,/Timezone: Asia\/Beirut/);assert.equal(mock.calls.length,count);assert.deepEqual((await uiRepo(51).getStoredSchedules({date:'2026-01-06'}))[0],original);
+});
+test('explicit current-setting calculation is labeled, cached and cannot alter original completion snapshots',async()=>{
+ const f=historyFixture(52);await f.configure();await f.ui.service(uiRepo(52)).get({date:'2026-01-06'});await repo(52).complete({date:'2026-01-06',prayer:'fajr'});const before=(await repo(52).getDaily('2026-01-06')).prayers[0].record;
+ await f.press('settings');await f.dispatch('Changed fixture location');await f.dispatch('50, 1');await f.dispatch('UTC');await f.press('method','2');await f.press('asr','hanafi');await f.press('save');await openPast(f);assert.match(f.last.text,/Calculation method: 3/);await f.press('recalculate');assert.match(f.last.text,/CURRENT prayer settings/);assert.match(f.last.text,/Calculation method: 2/);assert.match(f.last.text,/Timezone: UTC/);assert.deepEqual((await repo(52).getDaily('2026-01-06')).prayers[0].record,before);assert.equal((await uiRepo(52).getStoredSchedules({date:'2026-01-06'})).length,2);
+ await f.press('reload');assert.match(f.last.text,/CURRENT prayer settings/);await f.press('today');await openPast(f);assert.match(f.last.text,/Multiple saved configurations/);await f.press('archives');await f.press('snapshot','1');assert.match(f.last.text,/Saved provider schedule snapshot/);
+});
+test('future historical dates are rejected in the UI and atomically at the repository boundary',async()=>{
+ const f=historyFixture(53);await f.configure();await openPast(f);await f.press('date');await f.dispatch('2026-01-08');assert.match(f.last.text,/Future prayer/);await f.dispatch('2026-01-06');await f.press('pick','isha');const state=(await uiRepo(53).getInterface()).state;
+ await uiRepo(53).setInterface({...state,date:'2026-01-08'});await assert.rejects(uiRepo(53).mutateInterface({token:state.token,operation:'complete',at:historyNow()}),PrayerConflictError);assert.equal((await repo(53).getHistory({from:'2026-01-08',to:'2026-01-08'})).length,0);
+});
+test('concurrent historical completions consume a token once and stale revisions cannot undo newer corrections',async()=>{
+ const f=historyFixture(54);await f.configure();await openPast(f);await f.press('pick','asr');const state=(await uiRepo(54).getInterface()).state;
+ const results=await Promise.allSettled([1,2].map(()=>uiRepo(54).mutateInterface({token:state.token,operation:'complete',at:historyNow()})));assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal((await repo(54).getEvents({date:'2026-01-06',prayer:'asr'})).length,1);
+ await openPast(f);await f.press('pick','asr');const stale=f.last.reply_markup.inline_keyboard[0][0].callback_data;await repo(54).correct({date:'2026-01-06',prayer:'asr',completedAt:'2026-01-06T13:00:00Z',expectedRevision:1});await f.dispatch(stale,{callback:true});assert.equal((await repo(54).getDaily('2026-01-06')).prayers[2].record.revision,2);assert.equal((await uiRepo(54).getInterface()).state.date,'2026-01-06');
+});
+test('weekly history crosses calendar years and excludes future days from selectable controls',async()=>{
+ const f=historyFixture(55,{now:()=>new Date('2026-01-01T12:00:00Z')});await f.configure();await repo(55).complete({date:'2025-12-29',prayer:'fajr'});await repo(55).complete({date:'2025-12-31',prayer:'isha'});await openPast(f,'2025-12-31');await f.press('calendar');assert.match(f.last.text,/2025-12-29 → 2026-01-04/);assert.match(f.last.text,/2025-12-29 — 1\/5/);assert(!f.last.reply_markup.inline_keyboard.flat().some(b=>b.callback_data.endsWith(':day:2026-01-02')));await f.press('weekprev');await f.press('weeknext');await f.press('day','2025-12-31');assert.match(f.last.text,/1\/5 · 20%/);
+});
+test('historical buttons retain their date across Beirut midnight and spring DST',async()=>{
+ let instant=new Date('2026-03-28T21:59:59Z');const f=historyFixture(56,{now:()=>new Date(instant)});await f.configure();await openPast(f,'2026-03-27');await f.press('pick','maghrib');instant=new Date('2026-03-28T22:00:01Z');await f.press('complete');const records=await repo(56).getHistory({from:'2026-03-27',to:'2026-03-29'});assert.equal(records.length,1);assert.equal(records[0].date,'2026-03-27');assert.equal(records[0].timezone,'Asia/Beirut');assert.equal((await uiRepo(56).getInterface()).state.date,'2026-03-27');
+});
+test('history schedules, records and callbacks remain isolated between users',async()=>{
+ const f=historyFixture(57),other=historyFixture(58);await f.configure();await f.ui.service(uiRepo(57)).get({date:'2026-01-06'});await openPast(f);await f.press('pick','fajr');await f.press('complete');await f.press('pick','fajr');const foreign=f.last.reply_markup.inline_keyboard[0][0].callback_data;
+ await other.configure();await openPast(other);assert.match(other.last.text,/0\/5 · 0%/);assert.equal((await uiRepo(58).getStoredSchedules({date:'2026-01-06'})).length,0);await other.dispatch(foreign,{callback:true});assert.equal((await repo(58).getHistory({from:'2026-01-06',to:'2026-01-06'})).length,0);assert.equal((await repo(57).getDaily('2026-01-06')).prayers[0].state,'completed');
+});
+test('language switching and both clear commands preserve stored historical data',async()=>{
+ const f=historyFixture(59,{now:()=>new Date()});await f.configure();const yesterday=shiftDate(localDate(new Date(),'Asia/Beirut'),-1);await openPast(f,yesterday);await f.press('pick','isha');await f.press('complete');const before=await repo(59).getHistory({from:yesterday,to:yesterday}),settings=await repo(59).getSettings();await f.dispatch('dd:lang:ar',{callback:true});await openPast(f,yesterday);assert.match(f.last.text,/سجل الصلاة/);assert.match(f.last.text,/العشاء/);
+ for(const command of ['clear','/clear']){await f.dispatch(command);assert.deepEqual(await repo(59).getHistory({from:yesterday,to:yesterday}),before);assert.deepEqual(await repo(59).getSettings(),settings);assert.equal((await uiRepo(59).getInterface()).state,null);}assert.equal(await f.store.language('59'),'ar');
+});
+test('historical detail state survives controller reconstruction and keeps the selected date',async()=>{
+ const f=historyFixture(60);await f.configure();await openPast(f,'2026-01-05');await f.press('pick','dhuhr');const callback=f.last.reply_markup.inline_keyboard[0][0].callback_data;const restarted=historyFixture(60);await restarted.dispatch(callback,{callback:true});assert.equal((await repo(60).getDaily('2026-01-05')).prayers[1].state,'completed');assert.equal((await uiRepo(60).getInterface()).state.date,'2026-01-05');
+});
+test('mixed saved timezone records keep individual identities through historical correction',async()=>{
+ const f=historyFixture(61);await f.configure();await repo(61).complete({date:'2026-01-06',prayer:'fajr'});await repo(61).configure({timezone:'UTC'});await repo(61).complete({date:'2026-01-06',prayer:'isha'});await openPast(f);assert.match(f.last.text,/different saved timezones/);assert.match(f.last.text,/\[UTC\]/);assert.match(f.last.text,/\[Asia\/Beirut\]/);await f.press('pick','fajr');await f.press('correct');await f.dispatch('2026-01-06T05:00:00+02:00');assert.equal((await repo(61).getDaily('2026-01-06')).prayers[0].record.timezone,'Asia/Beirut');
+});
+test('historical logging works before religious/location configuration without selecting any calculation preference',async()=>{
+ const f=historyFixture(62);await f.dispatch('dd:menu:prayer',{callback:true});await f.press('history');assert.match(f.last.text,/No validated historical schedule/);await f.press('pick','maghrib');await f.press('complete');assert.equal((await repo(62).getDaily('2026-01-06')).prayers[3].state,'completed');assert.equal((await scoped(62,c=>c.query('SELECT count(*)::int AS n FROM prayer_settings'))).rows[0].n,0);assert.equal((await scoped(62,c=>c.query('SELECT count(*)::int AS n FROM prayer_schedules'))).rows[0].n,0);await f.press('recalculate');assert.equal((await uiRepo(62).getInterface()).state.kind,'wizard');
+});
+test('historical provider failure does not block logging and settings changes invalidate in-flight controls',async()=>{
+ const mock=providerFetcher(),provider=new AladhanClient({fetcher:mock.fetcher}),f=historyFixture(63,{provider});await f.configure();provider.getSchedule=async()=>{throw new PrayerProviderError('tls','network_error')};await openPast(f,'2026-01-05');await f.press('recalculate');assert.match(f.last.text,/times are unavailable/);await f.press('pick','fajr');await f.press('complete');await f.press('pick','isha');const state=(await uiRepo(63).getInterface()).state;await repo(63).configure({timezone:'UTC'});await assert.rejects(uiRepo(63).mutateInterface({token:state.token,operation:'complete',at:historyNow()}),PrayerConflictError);assert.equal((await repo(63).getDaily('2026-01-05')).prayers[4].state,'unrecorded');
 });

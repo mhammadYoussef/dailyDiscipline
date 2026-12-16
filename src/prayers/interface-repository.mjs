@@ -40,14 +40,20 @@ export class PrayerInterfaceRepository extends PrayerRepository {
       const s=await this.claim(c,token,at);
       if(!['detail','correction'].includes(s.kind))throw new PrayerConflictError();
       v.prayer(s.prayer);v.dateOnly(s.date);
-      const cfg=(await c.query('SELECT timezone,settings_revision FROM prayer_settings WHERE user_id=$1 FOR SHARE',[this.userId])).rows[0];
-      if(!cfg||cfg.settings_revision!==s.configurationRevision||cfg.timezone!==s.timezone||localDate(at,cfg.timezone)!==s.date)throw new PrayerConflictError();
+      v.timezone(s.timezone);
+      await c.query("SELECT pg_advisory_xact_lock(hashtextextended('prayer-settings:' || $1,0))",[this.userId]);
+      const cfg=(await c.query('SELECT timezone,settings_revision FROM prayer_settings WHERE user_id=$1 FOR SHARE',[this.userId])).rows[0]??{timezone:v.DEFAULT_SETTINGS.timezone,settings_revision:0};
+      const history=s.mode==='history';
+      if(cfg.settings_revision!==s.configurationRevision||cfg.timezone!==(s.configurationTimezone??s.timezone)
+        ||s.date>localDate(at,s.timezone)||(!history&&localDate(at,cfg.timezone)!==s.date))throw new PrayerConflictError();
       await c.query("SELECT pg_advisory_xact_lock(hashtextextended('prayer-log:' || $1 || ':' || $2 || ':' || $3,0))",[this.userId,s.date,s.prayer]);
       const current=await this.findLocked(c,s.date,s.prayer);
       if((current?.revision??0)!==s.recordRevision)throw new PrayerConflictError();
+      const recordTimezone=current?.timezone??s.timezone;
+      if(s.date>localDate(at,recordTimezone)||(s.recordTimezone&&s.recordTimezone!==recordTimezone))throw new PrayerConflictError();
       if(operation==='complete') {
         if(current)throw new PrayerConflictError();
-        await c.query('INSERT INTO prayer_logs(user_id,prayer_date,prayer,timezone,completed_at) VALUES($1,$2,$3,$4,NULL) ON CONFLICT DO NOTHING',[this.userId,s.date,s.prayer,cfg.timezone]);
+        await c.query('INSERT INTO prayer_logs(user_id,prayer_date,prayer,timezone,completed_at) VALUES($1,$2,$3,$4,NULL) ON CONFLICT DO NOTHING',[this.userId,s.date,s.prayer,recordTimezone]);
       } else {
         if(!current || (operation==='restore')!==(current.undoneAt!==null) || operation==='correct'&&s.kind!=='correction')throw new PrayerConflictError();
         if(operation==='undo')await c.query('UPDATE prayer_logs SET undone_at=clock_timestamp() WHERE user_id=$1 AND id=$2',[this.userId,current.id]);

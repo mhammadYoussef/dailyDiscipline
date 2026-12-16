@@ -1,6 +1,6 @@
 # Phase 5.2 — AlAdhan integration and schedule caching
 
-Phase 5.2 is reviewed, committed and pushed as `9f6a3a1a5f49b6262271a6c7798b0ff2f22e0ea5`. Phases 5.3/5.4 now connect this library to the Telegram prayer controller in source; see [PRAYER_TELEGRAM.md](PRAYER_TELEGRAM.md). None of the prayer features are deployed. Production remains on migrations 001/002; 003/004/005 and the new app require separate approval. Reminders and advanced analytics remain unimplemented.
+This provider/cache foundation is deployed through f05f6b4 with migrations 001–005 and user-confirmed interface acceptance. Phase 5.5 source adds [history](PRAYER_HISTORY.md): saved snapshots are validated against their own stored configuration/revision, while explicit current-setting calculations keep using this service's normal cache policies. History has not been committed/deployed. Reminders and advanced analytics remain unimplemented.
 
 ## Official contract and endpoints
 

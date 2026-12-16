@@ -1,13 +1,13 @@
 DailyDiscipline — Telegram Prayer & Habit Tracker
 ================================================
 
-Current source: phases **5.3/5.4** implement bilingual Telegram prayer configuration, today's schedule and completion/correction/undo/restoration. **Not deployed.** The running installation remains on the foundation image and migrations 001/002. Migrations 003/004/005 and the new app require explicit deployment approval; do not rebuild the app using the historical commands below.
+Deployed baseline: **f05f6b4**, migrations **001–005**, with user-confirmed manual acceptance of prayer settings and completion tracking. Current uncommitted source adds **Phase 5.5 — Prayer History**: day/date/week navigation, historical schedules and backdated record management. Phase 5.5 is not deployed and requires review. No new migration is needed.
 
-Start with the [prayer interface guide](docs/PRAYER_TELEGRAM.md) and [approval-gated migration/deployment runbook](docs/PRAYER_DEPLOYMENT.md). The earlier-phase paragraphs below describe milestone history; their statements that prayer recording is absent apply to the current running image. Habits, reminders and advanced analytics remain unimplemented.
+Start with [Prayer History](docs/PRAYER_HISTORY.md), the [prayer interface guide](docs/PRAYER_TELEGRAM.md) and [deployment runbook](docs/PRAYER_DEPLOYMENT.md). Historical installation commands below are not a Phase 5.5 deployment recipe. Habits, reminders, streaks and advanced analytics remain unimplemented.
 
 The foundation includes interactive menus, English/Arabic settings, persistent message tracking, clear-conversation handling, update deduplication and n8n deployment tooling. The reviewed feature source adds prayer configuration and recording. Habit CRUD, automatic reminders and advanced analytics remain unimplemented.
 
-Phase 5.1 adds settings, schedule storage, completion/correction/undo repositories and isolated tests. Phase 5.2 adds the AlAdhan client and persistent cache. Phases 5.3/5.4 connect them through a retained private prayer controller and add migration 005 for drafts and stale-callback protection. Migrations 003/004/005 are not applied to production; the running Telegram app has no prayer/API integration yet. See [database documentation](docs/DATABASE.md) and [AlAdhan architecture and testing](docs/ALADHAN.md).
+Phase 5.1 adds settings, schedule storage, completion/correction/undo repositories and isolated tests. Phase 5.2 adds the AlAdhan client/cache. Phases 5.3/5.4 connect them through the retained private controller; migration 005 stores conversation/revision context. These phases are deployed. Phase 5.5 reuses them to preserve historical dates/timezones and distinguish saved snapshots from explicitly requested calculations using current settings. See [database documentation](docs/DATABASE.md) and [AlAdhan architecture](docs/ALADHAN.md).
 
 The existing n8n/PostgreSQL Compose services and volumes are reused. One private Node service runs tested application code; only n8n owns the Telegram webhook. No paid APIs are required.
 
@@ -37,4 +37,4 @@ Deployment imports drafts, preserves other workflows and credentials, and refuse
 
 Send `/start` in your authorized private chat. All eight buttons respond; Settings changes language persistently. Send `clear` or `/clear` to delete tracked messages that Telegram permits deleting and open a fresh menu. Progress/settings are retained. Messages predating tracking or outside Telegram's deletion window cannot be removed by this feature.
 
-Run `npm.cmd run test:prayers:integration` for the disposable PostgreSQL 16 prayer/API/UI suite. `npm.cmd run test:integration` includes it alongside existing foundation integration tests. No production service restart is needed. Bootstrap deliberately remains limited to migrations 001/002; do not apply 003/004/005 to production before explicit approval.
+Run `npm.cmd run test:prayers:integration` for the disposable PostgreSQL 16 prayer/API/UI/history suite. `npm.cmd run test:integration` includes it alongside existing foundation integration tests. Bootstrap remains limited to initial migrations 001/002; production already has 001–005. Phase 5.5 needs no new migration and awaits separate review/release approval.

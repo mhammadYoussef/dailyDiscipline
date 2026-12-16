@@ -1,6 +1,6 @@
 # Prayer interface — phases 5.3 and 5.4
 
-Source-only implementation on `feat/prayer-tracker`. Production still runs the foundation image and migrations 001/002. Do not rebuild/deploy the app or apply migrations 003–005 until explicitly approved. Phase 5.2 was committed/pushed as `9f6a3a1a5f49b6262271a6c7798b0ff2f22e0ea5`.
+Deployed baseline: `f05f6b45c873ea220ae335928b7ea9dbe492fbda`, production migrations 001–005, with user-confirmed manual acceptance. Phase 5.5 adds uncommitted/undeployed history source; see [PRAYER_HISTORY.md](PRAYER_HISTORY.md). The implementation-stage descriptions below document the original interface contract; their former source-only deployment status is historical.
 
 ## Architecture
 
@@ -28,7 +28,7 @@ The view shows the configured local date/zone/location, all five calculated pray
 
 Each prayer opens a detail view with its exact date, record status, actual completion time and immutable first-report time. Record completed writes `completed_at=NULL`: it confirms performance without asserting when it happened. The database owns reporting timestamps. Undo retains the row/audit trail; Restore retains its previous actual time; Correct accepts an ISO timestamp with explicit offset or `unknown` / `غير معروف`. Future actual times and ambiguous HH:mm inputs are rejected. Corrections keep the selected prayer date and original report time. No missed/late/on-time inference is added.
 
-Current scope exposes today's date only. Historical storage remains available through the repository, but historical Telegram date selection is not implemented. Midnight invalidates yesterday's controls instead of silently moving a record to another date. A provider failure does not prevent recording for the displayed, validated local date and confirmed user context. Database failure does prevent mutation.
+The deployed f05f6b4 interface exposes today's date. Phase 5.5 source adds [historical date navigation and backfills](PRAYER_HISTORY.md). Today controls still invalidate at midnight; explicit historical dates stay pinned. A provider failure does not prevent recording for a known date/timezone. Database failure does prevent mutation.
 
 ## Stale actions, duplicate protection and messages
 
@@ -50,4 +50,4 @@ New messages use the existing tracking function; edited IDs were already tracked
 
 Run `npm.cmd test`, `npm.cmd run test:integration`, `npm.cmd run workflows:validate`, `node --env-file=.env scripts/security-check.mjs`, `node scripts/prayer-deployment.mjs --check`, and `npm.cmd run health`. Integration creates an internal disposable PostgreSQL 16 environment; Telegram and AlAdhan are mocked there. See [the deployment runbook](PRAYER_DEPLOYMENT.md) for approval gates and manual acceptance.
 
-No new prayer UI has been exercised in a real Telegram client or deployed through the live webhook. Existing live foundation health/integration checks do not prove the new UI works on a deployed client. No production restart-persistence test was run; reconstructed repository/controller instances against PostgreSQL test persisted state instead. Known intermittent Telegram TLS timeouts remain unresolved. Provider custom methods/tuning/high-latitude configuration, historical Telegram entry, reminders and advanced analytics are outside this phase.
+The user confirmed real Telegram acceptance of the deployed f05f6b4 interface. Phase 5.5 history is source-only and has not had live Telegram client acceptance. Its tests mock APIs and reconstruct repository/controller instances to verify persistence without restarting production. Known intermittent Telegram TLS timeouts remain unresolved. Custom method/tuning/high-latitude controls, reminders and advanced analytics remain outside scope.

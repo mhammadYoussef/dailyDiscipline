@@ -1,8 +1,8 @@
 # Deployment and verification
 
-## Current prayer feature source — preparation only
+## Phase 5.5 history source — review only
 
-Phases 5.3/5.4 now wire the prayer UI in source and add migration 005. The new server refuses to process updates without 003/004/005. **Do not run the historical bootstrap/build/publication recipes below for this source version.** Follow [PRAYER_DEPLOYMENT.md](PRAYER_DEPLOYMENT.md) after explicit approval. No production migration, rebuild, restart or workflow publication was performed. `node scripts/prayer-deployment.mjs --check` is read-only; `--apply` takes a backup and mutates the schema, and must wait for approval. Manual prayer acceptance is pending deployment, separate from automated mocked-client tests.
+Production is on f05f6b4 with migrations 001–005 and user-confirmed manual acceptance. Phase 5.5 adds uncommitted/undeployed history source and requires no new migration. **Do not rerun the historical initial migration/bootstrap recipes below for this update.** After review and separate release approval, follow [PRAYER_DEPLOYMENT.md](PRAYER_DEPLOYMENT.md) for an app-only update and [PRAYER_HISTORY.md](PRAYER_HISTORY.md) for feature semantics. No new image was built/deployed or workflow published during Phase 5.5. The initial-deployment descriptions below are historical milestones; `--check` stays read-only and `--apply` stays a separately authorized schema mutation.
 
 ## Existing environment
 

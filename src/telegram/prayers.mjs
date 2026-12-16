@@ -6,6 +6,8 @@ import { PrayerConflictError } from '../prayers/repository.mjs';
 import * as v from '../prayers/validation.mjs';
 import { localDate } from '../utils/time.mjs';
 import { prayerLabels } from '../localization/prayers.mjs';
+import { shiftDate, weekDates, pastOrToday, FuturePrayerDateError } from '../prayers/calendar.mjs';
+import { historicalSchedule, savedRecordTimezone } from '../prayers/history.mjs';
 const button=(text,callback_data)=>({text,callback_data});
 const content=(text,rows)=>({text,reply_markup:{inline_keyboard:rows}});
 export class PrayerInterface {
@@ -20,15 +22,17 @@ export class PrayerInterface {
   nav(t){return [button(t.home,'dd:menu:home')];}
   async handle(u,language){
     const t=prayerLabels[language]??prayerLabels.en,repo=this.repository(u.userId);
+    let s;
     try {
-      const stored=await repo.getInterface();let s=stored.state;
+      s=(await repo.getInterface()).state;
       if(u.action==='prayer')return await this.today(repo,t);
       if(u.action==='prayer_callback'){
         const [, ,token,op,arg]=u.prayerCallback.split(':');
-        if(!s||s.token!==token||+new Date(s.expiresAt)<=+this.now())return await this.today(repo,t,t.expired);
+        if(!s||s.token!==token||+new Date(s.expiresAt)<=+this.now())return await this.returnDay(repo,t,s,t.expired);
         if(op==='settings')return await this.begin(repo,t);
         if(op==='today')return await this.today(repo,t);
         if(op==='cancel'){await repo.setInterface(null);return null;}
+        if(op==='history'){const cfg=await repo.getScheduleConfiguration();return await this.historyDay(repo,t,shiftDate(localDate(this.now(),cfg.settings.timezone),-1));}
         if(s.kind==='wizard'){
           if(op==='back'){s.step=Math.max(0,s.step-1);return await this.wizard(repo,t,s);}
           if(op==='edit'){s.step=0;return await this.wizard(repo,t,s);}
@@ -38,36 +42,59 @@ export class PrayerInterface {
           if(op==='save'&&s.step===5){const methods=await this.provider.methods();if(!methods.has(s.draft.calculationMethod)||s.draft.calculationMethod===99)throw new v.PrayerValidationError('Invalid method');await repo.saveInterfaceSettings(token,s.draft,this.now());return await this.today(repo,t,t.saved);}
           if(op==='retry')return await this.wizard(repo,t,s);
         }
-        if(['view','detail','correction'].includes(s.kind)){
+        if(['view','detail','correction','datePicker','calendar','snapshots'].includes(s.kind)){
           await this.current(repo,s);
+          if(op==='resume'||op==='reload')return await this.returnDay(repo,t,s);
+          if(op==='prev'||op==='next')return await this.historyDay(repo,t,shiftDate(s.date,op==='prev'?-1:1),{timezone:s.timezone});
+          if(op==='date')return await this.datePicker(repo,t,s);
+          if(op==='day')return await this.historyDay(repo,t,v.dateOnly(arg),{timezone:s.timezone});
+          if(op==='calendar')return await this.calendar(repo,t,s.date,s);
+          if(op==='weekprev'||op==='weeknext')return await this.calendar(repo,t,shiftDate(s.weekStart,op==='weekprev'?-7:7),s);
+          if(op==='archives')return await this.snapshots(repo,t,s);
+          if(op==='snapshot'&&s.kind==='snapshots'){
+            const id=s.choices[Number(arg)];if(!id)throw new PrayerConflictError();
+            return await this.historyDay(repo,t,s.date,{timezone:s.timezone,snapshotId:id});
+          }
+          if(op==='recalculate'&&s.mode==='history')return await this.historyDay(repo,t,s.date,{timezone:s.timezone,calculateCurrent:true});
           if(op==='pick'&&s.kind==='view'&&v.PRAYERS.includes(arg)){
             const records=await repo.getHistory({from:s.date,to:s.date,includeUndone:true});
             const record=records.find(r=>r.prayer===arg)??null;
-            return await this.detail(repo,t,{...s,kind:'detail',prayer:arg,recordRevision:record?.revision??0,record});
+            return await this.detail(repo,t,{...s,kind:'detail',prayer:arg,recordRevision:record?.revision??0,recordTimezone:record?.timezone??s.timezone,record});
           }
           if(op==='correct'&&s.kind==='detail'&&s.record&&!s.record.undoneAt)return await this.detail(repo,t,{...s,kind:'correction'});
           if(['complete','undo','restore'].includes(op)&&s.kind==='detail'){
-            await repo.mutateInterface({token,operation:op,at:this.now()});return await this.today(repo,t,t.recorded);
+            await repo.mutateInterface({token,operation:op,at:this.now()});return await this.returnDay(repo,t,s,t.recorded);
           }
         }
         throw new PrayerConflictError();
       }
       if(u.action==='unknown'&&s&&+new Date(s.expiresAt)>+this.now()){
         if(s.kind==='wizard')return await this.input(repo,t,s,u);
+        if(s.kind==='datePicker'){await this.current(repo,s);return await this.historyDay(repo,t,v.dateOnly(u.text),{timezone:s.timezone});}
         if(s.kind==='correction'){
           const value=['unknown','غير معروف'].includes(u.text?.toLowerCase())?null:v.instant(u.text);
-          await repo.mutateInterface({token:s.token,operation:'correct',completedAt:value,at:this.now()});return await this.today(repo,t,t.recorded);
+          await repo.mutateInterface({token:s.token,operation:'correct',completedAt:value,at:this.now()});return await this.returnDay(repo,t,s,t.recorded);
         }
       }
       return null;
     }catch(error){
-      if(error instanceof PrayerConflictError)return await this.today(repo,t,t.expired);
-      if(error instanceof v.PrayerValidationError){const s=(await repo.getInterface()).state;if(s?.kind==='wizard')return await this.wizard(repo,t,s,t.invalid);if(s?.kind==='correction')return await this.detail(repo,t,s,t.invalid);}
+      if(error instanceof PrayerConflictError)return await this.returnDay(repo,t,s,t.expired);
+      if(error instanceof v.PrayerValidationError){
+        const current=(await repo.getInterface()).state,note=error instanceof FuturePrayerDateError?t.futureDate:t.invalid;
+        if(current?.kind==='wizard')return await this.wizard(repo,t,current,note);
+        if(current?.kind==='correction')return await this.detail(repo,t,current,note);
+        if(current?.kind==='datePicker')return await this.datePicker(repo,t,current,note);
+        if(current?.mode==='history')return await this.returnDay(repo,t,current,note);
+      }
       // Never expose provider payloads, SQL details, coordinates or raw exceptions in error responses.
       return content(t.failed,[[button(t.retry,'dd:menu:prayer')],this.nav(t)]);
     }
   }
-  async current(repo,s){const cfg=await repo.getScheduleConfiguration();if(cfg.revision!==s.configurationRevision||cfg.settings.timezone!==s.timezone||localDate(this.now(),s.timezone)!==s.date)throw new PrayerConflictError();}
+  async current(repo,s){const cfg=await repo.getScheduleConfiguration();if(cfg.revision!==s.configurationRevision||cfg.settings.timezone!==(s.configurationTimezone??s.timezone)||(s.mode!=='history'&&localDate(this.now(),s.timezone)!==s.date)||s.date>localDate(this.now(),s.timezone))throw new PrayerConflictError();}
+  async returnDay(repo,t,s,note=''){
+    if(s?.mode==='history'&&s.originMode!=='today')return this.historyDay(repo,t,s.returnDate??s.date,{timezone:s.timezone,snapshotId:s.snapshotId,calculateCurrent:s.calculateCurrent,note});
+    return this.today(repo,t,note);
+  }
   async begin(repo,t){const {settings,revision}=await repo.getScheduleConfiguration();return this.wizard(repo,t,{kind:'wizard',step:0,page:0,baseRevision:revision,asrChosen:false,draft:{...settings}});}
   async wizard(repo,t,value,note=''){
     const s=await this.state(repo,value),rows=[];let extra='';
@@ -81,7 +108,7 @@ export class PrayerInterface {
     if(s.step===4)rows.push([button(t.standard,this.cb(s,'asr','standard')),button(t.hanafi,this.cb(s,'asr','hanafi'))]);
     if(s.step===5){extra=this.summary(t,s.draft);rows.push([button(t.save,this.cb(s,'save')),button(t.edit,this.cb(s,'edit'))]);}
     if(s.step>0)rows.push([button(t.back,this.cb(s,'back'))]);
-    rows.push([button(t.cancel,this.cb(s,'cancel'))]);rows.push(this.nav(t));
+    rows.push([button(t.cancel,this.cb(s,'cancel')),button(t.history,this.cb(s,'history'))]);rows.push(this.nav(t));
     return content([note,t.configure,t.prompts[s.step],extra].filter(Boolean).join('\n\n'),rows);
   }
   async input(repo,t,s,u){
@@ -105,26 +132,83 @@ export class PrayerInterface {
     // Calls may span midnight or a settings edit. Do not attach actions to the old context.
     const latest=await repo.getScheduleConfiguration();
     if(latest.revision!==cfg.revision||localDate(this.now(),cfg.settings.timezone)!==date)return content(t.expired,[[button(t.refresh,'dd:menu:prayer')],this.nav(t)]);
-    const daily=await repo.getDaily(date);const count=daily.prayers.filter(p=>p.state==='completed').length;
-    const s=await this.state(repo,{kind:'view',date,timezone:cfg.settings.timezone,configurationRevision:cfg.revision});
-    const format=at=>new Intl.DateTimeFormat('en-GB',{timeZone:s.timezone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(at));
-    const lines=daily.prayers.map((p,i)=>`${p.state==='completed'?'✅':'⬜'} ${t.names[i]} — ${schedule.schedule?format(schedule.schedule.times[p.prayer]):'—'}`);
-    const source=schedule.state==='expired'?t.stale:schedule.state==='cached'?t.cached:schedule.state==='fresh'?t.fresh:t.unavailable;
-    const rows=v.PRAYERS.map((p,i)=>[button(`${daily.prayers[i].state==='completed'?'✅':'⬜'} ${t.names[i]}`,this.cb(s,'pick',p))]);
-    rows.push([button(t.settings,this.cb(s,'settings')),button(t.refresh,this.cb(s,'today'))],this.nav(t));
-    return content([note,t.title,`📍 ${cfg.settings.locationName}\n📅 ${date} · ${s.timezone}`,lines.join('\n'),schedule.schedule?`${t.sunrise}: ${format(schedule.schedule.times.sunrise)}`:'',`${t.progress}: ${count}/5 · ${count*20}%\n${'🟩'.repeat(count)}${'⬜'.repeat(5-count)}`,source,t.reporting].filter(Boolean).join('\n\n'),rows);
+    const daily=await repo.getDaily(date);
+    const s=await this.state(repo,{kind:'view',mode:'today',date,timezone:cfg.settings.timezone,configurationTimezone:cfg.settings.timezone,configurationRevision:cfg.revision});
+    return this.dayContent(t,s,cfg.settings,schedule,daily,note);
+  }
+  async historyDay(repo,t,date,{timezone=null,snapshotId=null,calculateCurrent=false,note=''}={}){
+    v.dateOnly(date);const cfg=await repo.getScheduleConfiguration();
+    const records=await repo.getHistory({from:date,to:date,includeUndone:true,limit:5});
+    const context=savedRecordTimezone(records,timezone??cfg.settings.timezone);
+    pastOrToday(date,context.timezone,this.now());
+    if(calculateCurrent){
+      if((await repo.getInterface()).confirmedRevision!==cfg.revision||cfg.settings.latitude===null||cfg.settings.calculationMethod===null)return this.begin(repo,t);
+      pastOrToday(date,cfg.settings.timezone,this.now());
+    }
+    const schedule=await historicalSchedule(repo,this.service(repo),{date,snapshotId,calculateCurrent});
+    if(!context.hasSnapshot&&schedule.provenance==='saved'&&schedule.schedule)context.timezone=schedule.schedule.context.timezone;
+    pastOrToday(date,context.timezone,this.now());
+    const latest=await repo.getScheduleConfiguration();if(latest.revision!==cfg.revision)throw new PrayerConflictError();
+    const daily={date,prayers:v.PRAYERS.map(prayer=>{const record=records.find(r=>r.prayer===prayer)??null;return {prayer,record,state:record&&!record.undoneAt?'completed':'unrecorded'};})};
+    const s=await this.state(repo,{kind:'view',mode:'history',date,timezone:context.timezone,configurationTimezone:cfg.settings.timezone,configurationRevision:cfg.revision,snapshotId:schedule.snapshotId??snapshotId,calculateCurrent});
+    return this.dayContent(t,s,cfg.settings,schedule,daily,note,{...context,choices:schedule.choices});
+  }
+  dayContent(t,s,settings,schedule,daily,note='',history=null){
+    const count=daily.prayers.filter(p=>p.state==='completed').length,zone=schedule.schedule?.context.timezone??s.timezone;
+    const format=at=>new Intl.DateTimeFormat('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(at));
+    const icon=p=>p.state==='completed'?'✅':p.record?.undoneAt?'↩️':'⬜';
+    const lines=daily.prayers.map((p,i)=>`${icon(p)} ${t.names[i]} — ${schedule.schedule?format(schedule.schedule.times[p.prayer]):'—'}${history&&p.record?` [${p.record.timezone}]`:''}`);
+    let source=schedule.state==='expired'?t.stale:schedule.state==='cached'?t.cached:schedule.state==='fresh'?t.fresh:t.unavailable;
+    if(history){
+      source=schedule.provenance==='current'?`${t.currentSchedule}\n${t.currentSettingsWarning}\n${source}`:schedule.schedule?`${t.savedSchedule}\n${schedule.schedule.fetchedAt}${+new Date(schedule.schedule.expiresAt)<=+this.now()?`\n${t.archiveExpired}`:''}`:schedule.state==='choices'?t.multipleSchedules:t.historyUnavailable;
+      if(schedule.schedule)source+=`\n${this.scheduleContext(t,schedule.schedule.context)}`;
+    }
+    const rows=v.PRAYERS.map((p,i)=>[button(`${icon(daily.prayers[i])} ${t.names[i]}`,this.cb(s,'pick',p))]);
+    if(history){
+      const days=[];try{shiftDate(s.date,-1);days.push(button(t.previousDay,this.cb(s,'prev')));}catch{}
+      if(s.date<'9999-12-31'&&shiftDate(s.date,1)<=localDate(this.now(),s.timezone))days.push(button(t.nextDay,this.cb(s,'next')));
+      rows.push(days,[button(t.today,this.cb(s,'today'))],[button(t.selectDate,this.cb(s,'date')),button(t.calendar,this.cb(s,'calendar'))]);
+      if(history.choices?.length>1)rows.push([button(t.savedSchedules,this.cb(s,'archives'))]);
+      rows.push([button(t.recalculate,this.cb(s,'recalculate'))]);
+    }else rows.push([button(t.history,this.cb(s,'history')),button(t.calendar,this.cb(s,'calendar'))]);
+    rows.push([button(t.settings,this.cb(s,'settings')),button(t.refresh,this.cb(s,history?'reload':'today'))],this.nav(t));
+    return content([note,history?t.history:t.title,history?`📅 ${s.date} · ${s.timezone}\n${history.mixed?t.mixedZones:history.hasSnapshot?t.recordZone:t.newRecordZone}`:`📍 ${settings.locationName}\n📅 ${s.date} · ${s.timezone}`,lines.join('\n'),schedule.schedule?`${t.sunrise}: ${format(schedule.schedule.times.sunrise)}`:'',`${t.progress}: ${count}/5 · ${count*20}%\n${'🟩'.repeat(count)}${'⬜'.repeat(5-count)}`,source,t.reporting].filter(Boolean).join('\n\n'),rows.filter(row=>row.length));
+  }
+  scheduleContext(t,x){return `${t.coordinates}: ${x.latitude}, ${x.longitude}\n${t.zone}: ${x.timezone}\n${t.method}: ${x.calculationMethod}\n${t.asr}: ${x.asrMethod==='hanafi'?t.hanafi:t.standard}`;}
+  async datePicker(repo,t,value,note=''){
+    const s=await this.state(repo,{...value,kind:'datePicker',mode:'history',originMode:value.originMode??value.mode,returnDate:value.returnDate??value.date});
+    return content([note,t.datePrompt,`${t.zone}: ${s.timezone}`].filter(Boolean).join('\n\n'),[[button(t.back,this.cb(s,'resume')),button(t.today,this.cb(s,'today'))],this.nav(t)]);
+  }
+  async calendar(repo,t,date,previous){
+    const zone=previous.timezone;pastOrToday(date,zone,this.now());const days=weekDates(date),today=localDate(this.now(),zone);
+    const logs=await repo.getHistory({from:days[0],to:days[6],limit:35});
+    const s=await this.state(repo,{kind:'calendar',mode:'history',date,timezone:zone,configurationTimezone:previous.configurationTimezone??zone,configurationRevision:previous.configurationRevision,originMode:previous.originMode??previous.mode,returnDate:previous.returnDate??previous.date,weekStart:days[0]});
+    const label=day=>`${new Intl.DateTimeFormat(t.locale,{weekday:'short',timeZone:'UTC'}).format(new Date(`${day}T12:00:00Z`))} ${day} — ${day>today?t.future:logs.filter(r=>r.date===day&&!r.undoneAt).length+'/5'}`;
+    const rows=days.filter(day=>day<=today).map(day=>[button(label(day),this.cb(s,'day',day))]);
+    const paging=[];try{shiftDate(days[0],-7);paging.push(button(t.previousWeek,this.cb(s,'weekprev')));}catch{}
+    if(shiftDate(days[0],7)<=today)paging.push(button(t.nextWeek,this.cb(s,'weeknext')));
+    if(paging.length)rows.push(paging);rows.push([button(t.back,this.cb(s,'resume')),button(t.today,this.cb(s,'today'))],[button(t.selectDate,this.cb(s,'date'))],this.nav(t));
+    return content(`${t.calendar}\n${days[0]} → ${days[6]} · ${zone}\n\n${days.map(label).join('\n')}\n\n${t.calendarNote}`,rows);
+  }
+  async snapshots(repo,t,value){
+    const result=await historicalSchedule(repo,this.service(repo),{date:value.date});
+    const s=await this.state(repo,{...value,kind:'snapshots',choices:result.choices.map(c=>c.id)});
+    const rows=result.choices.map((c,i)=>[button(`${c.context.timezone} · ${c.context.calculationMethod}/${c.context.asrMethod} · ${c.context.latitude},${c.context.longitude}`.slice(0,90),this.cb(s,'snapshot',i))]);
+    rows.push([button(t.back,this.cb(s,'resume')),button(t.today,this.cb(s,'today'))],this.nav(t));
+    return content(`${t.savedSchedules}\n${value.date}\n\n${t.snapshotNote}`,rows);
   }
   async detail(repo,t,value,note=''){
     const s=await this.state(repo,value),record=s.record,rows=[];
-    if(s.kind==='correction')rows.push([button(t.back,this.cb(s,'today'))]);
+    if(s.kind==='correction')rows.push([button(t.back,this.cb(s,'resume'))]);
     else{
       if(!record)rows.push([button(t.complete,this.cb(s,'complete'))]);
       else if(record.undoneAt)rows.push([button(t.restore,this.cb(s,'restore'))]);
       else rows.push([button(t.undo,this.cb(s,'undo')),button(t.correct,this.cb(s,'correct'))]);
-      rows.push([button(t.back,this.cb(s,'today'))]);
+      rows.push([button(t.back,this.cb(s,'resume'))]);
     }
+    if(s.mode==='history')rows.push([button(t.today,this.cb(s,'today'))]);
     rows.push(this.nav(t));
-    const text=[note,`${t.names[v.PRAYERS.indexOf(s.prayer)]} · ${s.date} · ${s.timezone}`,record?(record.undoneAt?t.undone:t.completed):t.unrecorded,`${t.actual}: ${record?.completedAt??t.unknown}`,record?`${t.reported}: ${record.reportedAt}`:'',s.kind==='correction'?t.correction:t.reporting].filter(Boolean).join('\n\n');
+    const text=[note,`${t.names[v.PRAYERS.indexOf(s.prayer)]} · ${s.date} · ${s.recordTimezone??record?.timezone??s.timezone}`,record?(record.undoneAt?t.undone:t.completed):t.unrecorded,`${t.actual}: ${record?.completedAt??t.unknown}`,record?`${t.reported}: ${record.reportedAt}`:'',!record&&s.mode==='history'?t.newRecordZone:'',s.kind==='correction'?t.correction:t.reporting].filter(Boolean).join('\n\n');
     return content(text,rows);
   }
 }

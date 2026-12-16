@@ -1,5 +1,9 @@
 # Prayer database foundation — Phase 5.1
 
+## Current production and Phase 5.5
+
+Production has migrations 001–005. Phase 5.5 requires no new migration or historical migration edits: existing `prayer_logs`/audit preserve dates and timezone snapshots, existing `prayer_schedules` provide per-user/date/configuration snapshots, and bounded interface JSON holds history/calendar/date-selection context. The new stored-schedule lookup intentionally reads saved revisions independently of today's profile; RLS and explicit user predicates remain enforced. Historical mutation locks retain original record zones and reject future dates transactionally. See [PRAYER_HISTORY.md](PRAYER_HISTORY.md). Pending-production statements in earlier milestone sections below describe their pre-rollout history.
+
 ## Phase 5.3/5.4 addition (pending production approval)
 
 Migration `005_prayer_interface.sql` adds `prayer_interface_states`: `user_id` PK/FK, bounded nullable `state` JSONB, positive nullable `confirmed_revision`, and UTC `updated_at`. It uses forced RLS and the existing transaction-local principal. JSON stores a short-lived wizard or generation-token-bound view/detail context; saved settings, schedules and completion records remain in the relational tables. Confirmed revision requires an explicit UI Asr choice before schedules are shown, even though older backend settings have a Standard default.

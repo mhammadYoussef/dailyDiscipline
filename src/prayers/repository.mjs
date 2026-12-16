@@ -102,6 +102,12 @@ export class PrayerRepository {
     v.dateOnly(date); v.prayer(prayer); v.page({limit,offset});
     return this.transaction(async c => (await c.query(`SELECT e.revision,e.action,e.completed_at AS "completedAt",e.recorded_at AS "recordedAt" FROM daily_discipline.prayer_log_events e JOIN daily_discipline.prayer_logs l ON l.id=e.log_id AND l.user_id=e.user_id WHERE e.user_id=$1 AND l.prayer_date=$2 AND l.prayer=$3 ORDER BY e.revision DESC LIMIT $4 OFFSET $5`,[this.userId,date,prayer,limit,offset])).rows.map(serialize));
   }
+  getStoredSchedules({date,limit=20}) {
+    v.dateOnly(date);v.page({limit,offset:0});
+    return this.transaction(async c => (await c.query(`SELECT ${scheduleFields} FROM daily_discipline.prayer_schedules
+      WHERE user_id=$1 AND local_date=$2 AND source='aladhan-v1'
+      ORDER BY fetched_at DESC,stored_at DESC,id LIMIT $3`,[this.userId,date,limit])).rows.map(serialize));
+  }
   saveSchedule(input) {
     const s = v.schedule(input), x = s.context;
     return this.transaction(async c => {

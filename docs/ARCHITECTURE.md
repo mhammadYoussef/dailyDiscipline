@@ -1,5 +1,9 @@
 # Foundation architecture
 
+## Phase 5.5 history source
+
+The accepted deployed baseline is f05f6b4 with migrations 001–005. History source now layers UTC calendar arithmetic, read-only saved-schedule selection and date-bound UI state onto the same controller/repositories. Mutation transactions validate both current profile context and immutable historical record timezones. No new service, migration, trigger or transport policy is introduced. See [PRAYER_HISTORY.md](PRAYER_HISTORY.md); earlier source-only status statements below are historical milestones.
+
 ## Current feature source: phases 5.3/5.4
 
 The private server now wires a retained bilingual prayer UI into the same Handler/worker. One provider instance and per-user retained schedule services reuse existing cache/coalescing/cooldown behavior. Forced-RLS migration 005 persists wizard drafts, explicit Asr confirmation, and token/date/configuration/record-revision context. A guarded interface repository applies callback mutations and consumes the token atomically. The app refuses to claim updates if migrations 003–005 are absent. No automatic migration, extra trigger, webhook change or production rollout occurred. See [PRAYER_TELEGRAM.md](PRAYER_TELEGRAM.md) and [PRAYER_DEPLOYMENT.md](PRAYER_DEPLOYMENT.md); earlier phase sections below describe milestone history.

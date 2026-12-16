@@ -13,7 +13,7 @@ export function normalize(update, allowedIds, botUsername = '') {
     if (typeof data === 'string' && Buffer.byteLength(data) <= 64) {
       if (/^dd:lang:(en|ar)$/.test(data)) { language = data.split(':')[2]; action = 'settings'; }
       else if (data.startsWith('dd:menu:') && ['home', ...features].includes(data.slice(8))) action = data.slice(8);
-      else if (/^dd:p:[a-f0-9]{12}:(?:settings|today|cancel|back|edit|save|retry|correct|complete|undo|restore|pick:(?:fajr|dhuhr|asr|maghrib|isha)|method:\d{1,5}|page:\d{1,3}|asr:(?:standard|hanafi))$/.test(data)) action = 'prayer_callback';
+      else if (/^dd:p:[a-f0-9]{12}:(?:settings|today|cancel|back|edit|save|retry|correct|complete|undo|restore|history|prev|next|reload|resume|date|calendar|weekprev|weeknext|archives|recalculate|day:\d{4}-\d{2}-\d{2}|snapshot:\d{1,2}|pick:(?:fajr|dhuhr|asr|maghrib|isha)|method:\d{1,5}|page:\d{1,3}|asr:(?:standard|hanafi))$/.test(data)) action = 'prayer_callback';
     }
   } else {
     const text = (typeof message.text === 'string' ? message.text : '').trim();
