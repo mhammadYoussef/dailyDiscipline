@@ -1,5 +1,19 @@
 # Prayer deployment and recovery runbook
 
+## Current release and dependency policy (2026-12-17)
+
+Phase 5.5 commit `74b208ab58046c2583377b4926cf01f411be50d6` was deployed as an application-only release. Production remains on migrations 001–005. The existing router already forwards authorized raw updates; no workflow publication, credential binding, route change or database migration was needed. Only the app container was recreated. The dated initial-rollout instructions below are historical and must not be rerun for this update.
+
+The independent Codex Usage API is **not a DailyDiscipline runtime dependency**. Its pre-existing unavailability is a recorded release warning, rather than an automatic deployment blocker. Record authenticated local/public health before and after release. Preserve its existing service configuration, authentication and HTTPS 443 Funnel route. If a release introduces a new outage or worsens its recorded status, stop and investigate; this exception does not excuse shared-infrastructure failures.
+
+Mandatory release gates remain PostgreSQL, n8n and app health; application/schema compatibility; Telegram identity, webhook integrity and authenticity; public HTTPS 8443 webhook availability and dashboard isolation; protected database backup with isolated restoration verification; data preservation; unchanged shared Funnel configuration; and a verified previous app image for rollback. An unavailable mandatory dependency blocks deployment. Do not replay failed Telegram updates or use personal prayer history for synthetic tests.
+
+For this release, the existing protected archive's SHA-256 matched and all 11 application/credential/workflow table fingerprints still matched its verified isolated restoration, so it was reused. All 11 fingerprints, migrations and the three existing failed updates remained unchanged after deployment. Read-only previews of the deployed controller passed in English and Arabic; completion, correction, undo, restoration, authorization and clear behavior are verified with isolated synthetic PostgreSQL tests. Human Telegram acceptance of Phase 5.5 remains pending.
+
+Rollback uses the preserved image `dailydiscipline-app:rollback-pre-history55-74b208a` through an ignored Compose override, recreating only `app` with `--no-build --no-deps`. Leave the database and workflows intact; database restoration is an incident recovery measure, not routine application rollback. Archive paths, checksums, data fingerprints, override and release evidence are retained privately under ignored `.local/` and `backups/` directories. Protect a separate off-host copy before relying on this laptop for disaster recovery.
+
+The Usage API was recovered with an absolute-path supervisor, metadata-only exit diagnostics, task event history, an existing logon trigger, three one-minute restart attempts, battery-compatible task settings and single-instance guards. Its historical termination cause is not established: prior task history was disabled and no captured Node exit evidence proves a crash or battery-triggered stop. Continued observation, including normal sleep/wake and battery use, is required. Neither recurring Usage reliability nor the separate intermittent Telegram TLS timeout is claimed resolved.
+
 ## Phase 5.5 review checkpoint
 
 The initial rollout below has completed: production is on `f05f6b4` with migrations 001–005 and user-confirmed manual acceptance. Phase 5.5 history is source-only, awaiting review. It needs no new migration, credential binding, trigger or route change. After separate release approval, preserve the current image/backup and deploy only the updated app; validate the [history checklist](PRAYER_HISTORY.md). Do not repeat the historical initial migration procedure below for this update.
